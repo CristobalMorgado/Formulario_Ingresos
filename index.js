@@ -5,11 +5,12 @@ if (!process.env.RENDER) {
     dns.setServers(['8.8.8.8', '8.8.4.4']);
   } catch (e) {}
 }
-const express  = require('express');
-const mongoose = require('mongoose');
-const cors     = require('cors');
-const path     = require('path');
-const jwt      = require('jsonwebtoken');
+const express   = require('express');
+const mongoose  = require('mongoose');
+const cors      = require('cors');
+const path      = require('path');
+const jwt       = require('jsonwebtoken');
+const rateLimit = require('express-rate-limit');
 require('dotenv').config();
 
 const Transaccion  = require('./models/Transaccion');
@@ -22,9 +23,51 @@ const ADMIN_EMAIL = 'cristobal_fear20@live.cl';
 
 const app = express();
 
+// Confiar en el primer proxy inverso (necesario en Render para detectar la IP real de cada visitante)
+app.set('trust proxy', 1);
+
 // Middlewares
 app.use(cors());
-app.use(express.json());
+app.use(express.json({ limit: '10kb' }));
+
+// Manejo limpio de JSON malformado o que supere el límite de 10 KB
+app.use((err, req, res, next) => {
+  if (err && err.type === 'entity.too.large') {
+    return res.status(413).json({ error: 'El cuerpo de la solicitud excede el límite permitido (10 KB).' });
+  }
+  if (err instanceof SyntaxError && err.status === 400 && 'body' in err) {
+    return res.status(400).json({ error: 'Formato JSON inválido en la solicitud.' });
+  }
+  next(err);
+});
+
+// Limitadores de peticiones (Rate Limiting) contra fuerza bruta y saturación
+const apiLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 minutos
+  limit: 300,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Demasiadas solicitudes al servidor. Espera unos minutos e intenta nuevamente.' }
+});
+
+const loginLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 minutos
+  limit: 10,
+  skipSuccessfulRequests: true, // Solo descuentan intentos los logins fallidos
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Demasiados intentos fallidos de inicio de sesión. Intenta nuevamente en 15 minutos.' }
+});
+
+const registroLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000, // 1 hora
+  limit: 5,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Demasiados intentos de registro desde esta conexión. Intenta más tarde.' }
+});
+
+app.use('/api', apiLimiter);
 
 // Protección contra inyección de operadores NoSQL ($gt, $ne, etc.) y prototype pollution
 function contieneClavesPeligrosas(obj) {
@@ -134,7 +177,7 @@ async function esAdmin(req, res, next) {
 // ============================================================
 
 // POST /api/auth/registro — crear cuenta
-app.post('/api/auth/registro', async (req, res) => {
+app.post('/api/auth/registro', registroLimiter, async (req, res) => {
   try {
     const { nombre, email, password } = req.body || {};
 
@@ -170,7 +213,7 @@ app.post('/api/auth/registro', async (req, res) => {
 });
 
 // POST /api/auth/login — iniciar sesión
-app.post('/api/auth/login', async (req, res) => {
+app.post('/api/auth/login', loginLimiter, async (req, res) => {
   try {
     const { email, password } = req.body || {};
 
