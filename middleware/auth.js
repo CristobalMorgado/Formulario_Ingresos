@@ -1,4 +1,5 @@
 const jwt = require('jsonwebtoken');
+const Usuario = require('../models/Usuario');
 
 const JWT_SECRET = process.env.JWT_SECRET;
 if (!JWT_SECRET) {
@@ -7,10 +8,10 @@ if (!JWT_SECRET) {
 
 /**
  * Middleware de autenticación.
- * Verifica el token JWT enviado en la cabecera Authorization.
- * Si es válido, inyecta req.usuarioId para que las rutas lo usen.
+ * Verifica el token JWT enviado en la cabecera Authorization y confirma
+ * que la cuenta siga existiendo en MongoDB (invalida al instante usuarios eliminados).
  */
-function auth(req, res, next) {
+async function auth(req, res, next) {
   const header = req.headers.authorization;
 
   if (!header || !header.startsWith('Bearer ')) {
@@ -24,7 +25,14 @@ function auth(req, res, next) {
     if (!decoded || typeof decoded.id !== 'string' || !/^[a-fA-F0-9]{24}$/.test(decoded.id)) {
       return res.status(401).json({ error: 'Token inválido. Inicia sesión nuevamente.' });
     }
-    req.usuarioId = decoded.id;
+
+    const usuario = await Usuario.findById(decoded.id).select('-password');
+    if (!usuario) {
+      return res.status(401).json({ error: 'Sesión inválida: la cuenta ya no existe.' });
+    }
+
+    req.usuarioId = usuario._id.toString();
+    req.usuario = usuario;
     next();
   } catch (err) {
     return res.status(401).json({ error: 'Token inválido o expirado. Inicia sesión nuevamente.' });

@@ -20,7 +20,11 @@ const SaldoInicial = require('./models/SaldoInicial');
 const Usuario      = require('./models/Usuario');
 const { auth, JWT_SECRET } = require('./middleware/auth');
 
-const ADMIN_EMAIL = 'cristobal_fear20@live.cl';
+const ADMIN_EMAIL = process.env.ADMIN_EMAIL ? process.env.ADMIN_EMAIL.toLowerCase().trim() : null;
+
+function tieneRolAdmin(usuario) {
+  return Boolean(usuario && (usuario.rol === 'admin' || (ADMIN_EMAIL && usuario.email === ADMIN_EMAIL)));
+}
 
 const app = express();
 
@@ -159,12 +163,14 @@ mongoose.connect(process.env.MONGO_URI)
         console.log(`🧹 Limpieza automática: ${total} registro(s) huérfano(s) eliminados de MongoDB`);
       }
 
-      // Asegurar que el usuario admin tenga rol 'admin'
-      const adminUser = await Usuario.findOne({ email: ADMIN_EMAIL });
-      if (adminUser && adminUser.rol !== 'admin') {
-        adminUser.rol = 'admin';
-        await adminUser.save();
-        console.log(`👑 Rol Admin asignado a ${ADMIN_EMAIL}`);
+      // Asegurar que el usuario admin tenga rol 'admin' (si ADMIN_EMAIL está configurado)
+      if (ADMIN_EMAIL) {
+        const adminUser = await Usuario.findOne({ email: ADMIN_EMAIL });
+        if (adminUser && adminUser.rol !== 'admin') {
+          adminUser.rol = 'admin';
+          await adminUser.save();
+          console.log('👑 Rol Admin sincronizado desde variable de entorno');
+        }
       }
     } catch (e) {
       console.warn('⚠️ Error en inicialización DB:', e.message);
@@ -174,7 +180,7 @@ mongoose.connect(process.env.MONGO_URI)
 
 // Generar token JWT
 function generarToken(usuario) {
-  const esAdmin = usuario.email === ADMIN_EMAIL || usuario.rol === 'admin';
+  const esAdmin = tieneRolAdmin(usuario);
   return jwt.sign(
     { id: usuario._id, email: usuario.email, nombre: usuario.nombre, rol: esAdmin ? 'admin' : 'user' },
     JWT_SECRET,
@@ -185,9 +191,9 @@ function generarToken(usuario) {
 // Middleware para verificar rol de Administrador
 async function esAdmin(req, res, next) {
   try {
-    const usuario = await Usuario.findById(req.usuarioId);
+    const usuario = req.usuario || await Usuario.findById(req.usuarioId).select('-password');
     if (!usuario) return res.status(404).json({ error: 'Usuario no encontrado' });
-    if (usuario.email === ADMIN_EMAIL || usuario.rol === 'admin') {
+    if (tieneRolAdmin(usuario)) {
       req.usuario = usuario;
       return next();
     }
@@ -217,12 +223,16 @@ app.post('/api/auth/registro', registroLimiter, async (req, res) => {
       return res.status(400).json({ error: 'Todos los campos son obligatorios' });
     }
 
+    if (password.length < 8 || password.length > 72 || Buffer.byteLength(password, 'utf8') > 72) {
+      return res.status(400).json({ error: 'La contraseña debe tener entre 8 y 72 caracteres' });
+    }
+
     const existe = await Usuario.findOne({ email: emailClean });
     if (existe) {
       return res.status(400).json({ error: 'Este email ya está registrado' });
     }
 
-    const rol = emailClean === ADMIN_EMAIL ? 'admin' : 'user';
+    const rol = ADMIN_EMAIL && emailClean === ADMIN_EMAIL ? 'admin' : 'user';
     const usuario = new Usuario({ nombre: nombreClean, email: emailClean, password, rol });
     await usuario.save();
 
@@ -251,6 +261,10 @@ app.post('/api/auth/login', loginLimiter, async (req, res) => {
       return res.status(400).json({ error: 'Email y contraseña son obligatorios' });
     }
 
+    if (Buffer.byteLength(password, 'utf8') > 72) {
+      return res.status(401).json({ error: 'Credenciales incorrectas' });
+    }
+
     const usuario = await Usuario.findOne({ email: emailClean });
     if (!usuario) {
       return res.status(401).json({ error: 'Credenciales incorrectas' });
@@ -262,7 +276,7 @@ app.post('/api/auth/login', loginLimiter, async (req, res) => {
     }
 
     // Si es el admin y su rol aún no es admin en la BD, actualizarlo
-    if (emailClean === ADMIN_EMAIL && usuario.rol !== 'admin') {
+    if (ADMIN_EMAIL && emailClean === ADMIN_EMAIL && usuario.rol !== 'admin') {
       usuario.rol = 'admin';
       await usuario.save();
     }
@@ -271,7 +285,7 @@ app.post('/api/auth/login', loginLimiter, async (req, res) => {
     res.json({
       mensaje: 'Inicio de sesión exitoso',
       token,
-      usuario: { id: usuario._id, nombre: usuario.nombre, email: usuario.email, rol: usuario.rol }
+      usuario: { id: usuario._id, nombre: usuario.nombre, email: usuario.email, rol: tieneRolAdmin(usuario) ? 'admin' : 'user' }
     });
   } catch (error) {
     res.status(500).json({ error: error.message });
@@ -281,12 +295,11 @@ app.post('/api/auth/login', loginLimiter, async (req, res) => {
 // GET /api/auth/me — obtener datos del usuario actual
 app.get('/api/auth/me', auth, async (req, res) => {
   try {
-    const usuario = await Usuario.findById(req.usuarioId).select('-password');
+    const usuario = req.usuario || await Usuario.findById(req.usuarioId).select('-password');
     if (!usuario) return res.status(404).json({ error: 'Usuario no encontrado' });
-    const esAdminUser = usuario.email === ADMIN_EMAIL || usuario.rol === 'admin';
     res.json({
       ...usuario.toObject(),
-      rol: esAdminUser ? 'admin' : 'user'
+      rol: tieneRolAdmin(usuario) ? 'admin' : 'user'
     });
   } catch (error) {
     res.status(500).json({ error: error.message });
@@ -311,7 +324,7 @@ app.get('/api/admin/usuarios', auth, esAdmin, async (req, res) => {
           _id: u._id,
           nombre: u.nombre,
           email: u.email,
-          rol: u.rol || (u.email === ADMIN_EMAIL ? 'admin' : 'user'),
+          rol: tieneRolAdmin(u) ? 'admin' : 'user',
           createdAt: u.createdAt,
           txCount,
           catCount
@@ -343,8 +356,8 @@ app.delete('/api/admin/usuarios/:id', auth, esAdmin, async (req, res) => {
       return res.status(404).json({ error: 'Usuario no encontrado.' });
     }
 
-    if (usuarioTarget.email === ADMIN_EMAIL) {
-      return res.status(400).json({ error: 'No se puede eliminar la cuenta principal de administrador.' });
+    if (tieneRolAdmin(usuarioTarget)) {
+      return res.status(400).json({ error: 'No se puede eliminar una cuenta de administrador.' });
     }
 
     // Eliminar usuario y todo su contenido asociado en cascada

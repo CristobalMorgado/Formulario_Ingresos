@@ -16,7 +16,7 @@ Aplicación web Full-Stack de control de finanzas personales desplegada en produ
   - Aislamiento estricto de datos: cada usuario interactúa únicamente con su propia información (`usuarioId`).
 
 - 👑 **Panel de Administración (Admin Portal)**:
-  - Rol de Administrador asignado automáticamente a la cuenta principal (`cristobal_fear20@live.cl`).
+  - Rol de Administrador asignado de forma segura mediante rol en base de datos y variable de entorno `ADMIN_EMAIL`.
   - Botón interactivo **`👥 Usuarios`** exclusivo en el header.
   - Tabla de gestión que permite ver usuarios registrados, sus fechas de ingreso, cantidad de transacciones creadas y eliminar cuentas con limpieza en cascada de sus registros en MongoDB Atlas.
 
@@ -80,6 +80,7 @@ Proyecto_Formulario/
    PORT=3000
    MONGO_URI=tu_cadena_de_conexion_mongodb_atlas
    JWT_SECRET=tu_clave_secreta_jwt
+   ADMIN_EMAIL=tu_email_administrador
    ```
 
 4. **Iniciar el servidor**:

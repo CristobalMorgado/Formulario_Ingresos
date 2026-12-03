@@ -205,7 +205,7 @@
 
   function checkAdminStatus(email, rol) {
     CURRENT_USER_EMAIL = email || '';
-    IS_ADMIN = (email === 'cristobal_fear20@live.cl' || rol === 'admin');
+    IS_ADMIN = (rol === 'admin');
     var adminBtn = document.getElementById('adminPanelBtn');
     if (adminBtn) {
       if (IS_ADMIN) {
@@ -241,7 +241,7 @@
         users.forEach(function (u) {
           var dateStr = u.createdAt ? new Date(u.createdAt).toLocaleDateString('es-CL') : '—';
           var isSelf = u.email === CURRENT_USER_EMAIL;
-          var isAdmin = u.rol === 'admin' || u.email === 'cristobal_fear20@live.cl';
+          var isAdmin = u.rol === 'admin';
           
           var badgeClass = isAdmin ? 'admin-badge--admin' : 'admin-badge--user';
           var badgeLabel = isAdmin ? 'Admin' : 'Usuario';

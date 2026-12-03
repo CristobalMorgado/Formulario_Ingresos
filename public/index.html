@@ -42,7 +42,7 @@
         </div>
         <div class="form-group">
           <label class="form-label" for="loginPassword">Contraseña</label>
-          <input class="form-input" type="password" id="loginPassword" placeholder="••••••" required autocomplete="current-password" minlength="6">
+          <input class="form-input" type="password" id="loginPassword" placeholder="••••••" required autocomplete="current-password" minlength="6" maxlength="72">
         </div>
         <p class="auth-error" id="loginError" hidden></p>
         <button class="btn btn--primary btn--full" type="submit" id="loginBtn">Iniciar Sesión</button>
@@ -60,7 +60,7 @@
         </div>
         <div class="form-group">
           <label class="form-label" for="regPassword">Contraseña</label>
-          <input class="form-input" type="password" id="regPassword" placeholder="Mínimo 6 caracteres" required autocomplete="new-password" minlength="6">
+          <input class="form-input" type="password" id="regPassword" placeholder="Mínimo 8 caracteres" required autocomplete="new-password" minlength="8" maxlength="72">
         </div>
         <p class="auth-error" id="registerError" hidden></p>
         <button class="btn btn--primary btn--full" type="submit" id="registerBtn">Crear Cuenta</button>
