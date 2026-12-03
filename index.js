@@ -137,6 +137,24 @@ function esObjectIdValido(id) {
   return typeof id === 'string' && mongoose.Types.ObjectId.isValid(id);
 }
 
+// Helpers para devolver errores seguros al cliente sin filtrar detalles internos de BD/servidor
+function manejarErrorServidor(res, error, contexto) {
+  console.error(`[Error ${contexto}]`, error.message);
+  return res.status(500).json({ error: 'Error interno del servidor. Intenta nuevamente más tarde.' });
+}
+
+function manejarErrorSolicitud(res, error, contexto) {
+  if (error && error.name === 'ValidationError' && error.errors) {
+    const mensajes = Object.values(error.errors).map(e => e.message).join('. ');
+    return res.status(400).json({ error: mensajes || 'Datos inválidos.' });
+  }
+  if (error && error.code === 11000) {
+    return res.status(400).json({ error: 'El registro ya existe.' });
+  }
+  console.error(`[Error ${contexto}]`, error.message);
+  return res.status(400).json({ error: 'No se pudo procesar la solicitud.' });
+}
+
 // Servir únicamente el frontend estático desde /public (sin exponer archivos del backend)
 app.use(express.static(path.join(__dirname, 'public')));
 
@@ -199,7 +217,7 @@ async function esAdmin(req, res, next) {
     }
     return res.status(403).json({ error: 'Acceso denegado. Se requieren permisos de administrador.' });
   } catch (err) {
-    return res.status(500).json({ error: err.message });
+    return manejarErrorServidor(res, err, 'esAdmin');
   }
 }
 
@@ -243,7 +261,7 @@ app.post('/api/auth/registro', registroLimiter, async (req, res) => {
       usuario: { id: usuario._id, nombre: usuario.nombre, email: usuario.email, rol: usuario.rol }
     });
   } catch (error) {
-    res.status(400).json({ error: error.message });
+    manejarErrorSolicitud(res, error, 'POST /api/auth/registro');
   }
 });
 
@@ -288,7 +306,7 @@ app.post('/api/auth/login', loginLimiter, async (req, res) => {
       usuario: { id: usuario._id, nombre: usuario.nombre, email: usuario.email, rol: tieneRolAdmin(usuario) ? 'admin' : 'user' }
     });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    manejarErrorServidor(res, error, 'POST /api/auth/login');
   }
 });
 
@@ -302,7 +320,7 @@ app.get('/api/auth/me', auth, async (req, res) => {
       rol: tieneRolAdmin(usuario) ? 'admin' : 'user'
     });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    manejarErrorServidor(res, error, 'GET /api/auth/me');
   }
 });
 
@@ -334,7 +352,7 @@ app.get('/api/admin/usuarios', auth, esAdmin, async (req, res) => {
 
     res.json(listaConEstadisticas);
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    manejarErrorServidor(res, error, 'GET /api/admin/usuarios');
   }
 });
 
@@ -368,7 +386,7 @@ app.delete('/api/admin/usuarios/:id', auth, esAdmin, async (req, res) => {
 
     res.json({ mensaje: `Usuario ${usuarioTarget.email} y todos sus datos fueron eliminados correctamente.` });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    manejarErrorServidor(res, error, 'DELETE /api/admin/usuarios/:id');
   }
 });
 
@@ -386,7 +404,7 @@ app.get('/api/transacciones', auth, async (req, res) => {
     const transacciones = await Transaccion.find({ usuarioId: req.usuarioId }).sort({ fecha: -1 });
     res.json(transacciones);
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    manejarErrorServidor(res, error, 'GET /api/transacciones');
   }
 });
 
@@ -417,7 +435,7 @@ app.post('/api/transacciones', auth, async (req, res) => {
     await nueva.save();
     res.status(201).json({ mensaje: 'Transacción guardada', transaccion: nueva });
   } catch (error) {
-    res.status(400).json({ error: error.message });
+    manejarErrorSolicitud(res, error, 'POST /api/transacciones');
   }
 });
 
@@ -434,7 +452,7 @@ app.delete('/api/transacciones/mes/:mes/tipo/:tipo', auth, async (req, res) => {
     });
     res.json({ mensaje: result.deletedCount + ' transacción(es) eliminada(s)' });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    manejarErrorServidor(res, error, 'DELETE /api/transacciones/mes');
   }
 });
 
@@ -447,7 +465,7 @@ app.delete('/api/transacciones/:id', auth, async (req, res) => {
     if (!result) return res.status(404).json({ error: 'Transacción no encontrada' });
     res.json({ mensaje: 'Transacción eliminada' });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    manejarErrorServidor(res, error, 'DELETE /api/transacciones/:id');
   }
 });
 
@@ -460,7 +478,7 @@ app.get('/api/categorias', auth, async (req, res) => {
     const categorias = await Categoria.find({ usuarioId: req.usuarioId }).sort({ tipo: 1, nombre: 1 });
     res.json(categorias);
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    manejarErrorServidor(res, error, 'GET /api/categorias');
   }
 });
 
@@ -474,7 +492,7 @@ app.post('/api/categorias', auth, async (req, res) => {
     await nueva.save();
     res.status(201).json({ mensaje: 'Categoría agregada', categoria: nueva });
   } catch (error) {
-    res.status(400).json({ error: error.message });
+    manejarErrorSolicitud(res, error, 'POST /api/categorias');
   }
 });
 
@@ -495,7 +513,7 @@ app.put('/api/categorias/:id', auth, async (req, res) => {
     if (!updated) return res.status(404).json({ error: 'Categoría no encontrada' });
     res.json({ mensaje: 'Categoría actualizada', categoria: updated });
   } catch (error) {
-    res.status(400).json({ error: error.message });
+    manejarErrorSolicitud(res, error, 'PUT /api/categorias/:id');
   }
 });
 
@@ -508,7 +526,7 @@ app.delete('/api/categorias/:id', auth, async (req, res) => {
     if (!result) return res.status(404).json({ error: 'Categoría no encontrada' });
     res.json({ mensaje: 'Categoría eliminada' });
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    manejarErrorServidor(res, error, 'DELETE /api/categorias/:id');
   }
 });
 
@@ -521,7 +539,7 @@ app.get('/api/saldos', auth, async (req, res) => {
     const saldos = await SaldoInicial.find({ usuarioId: req.usuarioId });
     res.json(saldos);
   } catch (error) {
-    res.status(500).json({ error: error.message });
+    manejarErrorServidor(res, error, 'GET /api/saldos');
   }
 });
 
@@ -541,8 +559,14 @@ app.put('/api/saldos/:mes', auth, async (req, res) => {
     );
     res.json({ mensaje: 'Saldo inicial guardado', saldo });
   } catch (error) {
-    res.status(400).json({ error: error.message });
+    manejarErrorSolicitud(res, error, 'PUT /api/saldos/:mes');
   }
+});
+
+// Manejador global para cualquier error no controlado (evita exponer stack traces)
+app.use((err, req, res, next) => {
+  console.error('[Error no controlado]', err.message);
+  res.status(500).json({ error: 'Error interno del servidor.' });
 });
 
 // Arrancar el servidor
