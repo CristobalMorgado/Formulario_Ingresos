@@ -21,6 +21,9 @@ function auth(req, res, next) {
 
   try {
     const decoded = jwt.verify(token, JWT_SECRET);
+    if (!decoded || typeof decoded.id !== 'string' || !/^[a-fA-F0-9]{24}$/.test(decoded.id)) {
+      return res.status(401).json({ error: 'Token inválido. Inicia sesión nuevamente.' });
+    }
     req.usuarioId = decoded.id;
     next();
   } catch (err) {

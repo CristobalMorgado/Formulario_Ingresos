@@ -26,8 +26,51 @@ const app = express();
 app.use(cors());
 app.use(express.json());
 
+// Protección contra inyección de operadores NoSQL ($gt, $ne, etc.) y prototype pollution
+function contieneClavesPeligrosas(obj) {
+  if (!obj || typeof obj !== 'object') return false;
+  for (const key of Object.keys(obj)) {
+    if (
+      key.startsWith('$') ||
+      key.includes('.') ||
+      key === '__proto__' ||
+      key === 'constructor' ||
+      key === 'prototype'
+    ) {
+      return true;
+    }
+    if (typeof obj[key] === 'object' && obj[key] !== null && contieneClavesPeligrosas(obj[key])) {
+      return true;
+    }
+  }
+  return false;
+}
+
+app.use((req, res, next) => {
+  if (contieneClavesPeligrosas(req.body) || contieneClavesPeligrosas(req.query)) {
+    return res.status(400).json({ error: 'Solicitud inválida: formato o caracteres no permitidos.' });
+  }
+  next();
+});
+
+// Helpers de validación estricta de tipos
+const MES_REGEX = /^\d{4}-\d{2}$/;
+const TIPOS_VALIDOS = ['ingreso', 'gasto'];
+
+function esTextoNoVacio(val) {
+  return typeof val === 'string' && val.trim().length > 0;
+}
+
+function esObjectIdValido(id) {
+  return typeof id === 'string' && mongoose.Types.ObjectId.isValid(id);
+}
+
 // Servir únicamente el frontend estático desde /public (sin exponer archivos del backend)
 app.use(express.static(path.join(__dirname, 'public')));
+
+// Endurecimiento global de filtros en Mongoose contra NoSQL Injection
+mongoose.set('sanitizeFilter', true);
+mongoose.set('strictQuery', true);
 
 // Conexión a MongoDB Atlas
 mongoose.connect(process.env.MONGO_URI)
@@ -39,9 +82,10 @@ mongoose.connect(process.env.MONGO_URI)
       const idsValidos = usuariosValidos.map(u => u._id);
 
       // Eliminar registros huérfanos (sin usuarioId o cuyo usuario ya no existe)
-      const txDel  = await Transaccion.deleteMany({ usuarioId: { $nin: idsValidos } });
-      const catDel = await Categoria.deleteMany({ usuarioId: { $nin: idsValidos } });
-      const salDel = await SaldoInicial.deleteMany({ usuarioId: { $nin: idsValidos } });
+      const filtroHuerfanos = { usuarioId: mongoose.trusted({ $nin: idsValidos }) };
+      const txDel  = await Transaccion.deleteMany(filtroHuerfanos);
+      const catDel = await Categoria.deleteMany(filtroHuerfanos);
+      const salDel = await SaldoInicial.deleteMany(filtroHuerfanos);
       const total  = txDel.deletedCount + catDel.deletedCount + salDel.deletedCount;
       if (total > 0) {
         console.log(`🧹 Limpieza automática: ${total} registro(s) huérfano(s) eliminados de MongoDB`);
@@ -92,20 +136,26 @@ async function esAdmin(req, res, next) {
 // POST /api/auth/registro — crear cuenta
 app.post('/api/auth/registro', async (req, res) => {
   try {
-    const { nombre, email, password } = req.body;
+    const { nombre, email, password } = req.body || {};
 
-    if (!nombre || !email || !password) {
+    if (typeof nombre !== 'string' || typeof email !== 'string' || typeof password !== 'string') {
+      return res.status(400).json({ error: 'Formato de datos inválido' });
+    }
+
+    const nombreClean = nombre.trim();
+    const emailClean  = email.toLowerCase().trim();
+
+    if (!nombreClean || !emailClean || !password) {
       return res.status(400).json({ error: 'Todos los campos son obligatorios' });
     }
 
-    const emailClean = email.toLowerCase().trim();
     const existe = await Usuario.findOne({ email: emailClean });
     if (existe) {
       return res.status(400).json({ error: 'Este email ya está registrado' });
     }
 
     const rol = emailClean === ADMIN_EMAIL ? 'admin' : 'user';
-    const usuario = new Usuario({ nombre, email: emailClean, password, rol });
+    const usuario = new Usuario({ nombre: nombreClean, email: emailClean, password, rol });
     await usuario.save();
 
     const token = generarToken(usuario);
@@ -122,13 +172,17 @@ app.post('/api/auth/registro', async (req, res) => {
 // POST /api/auth/login — iniciar sesión
 app.post('/api/auth/login', async (req, res) => {
   try {
-    const { email, password } = req.body;
+    const { email, password } = req.body || {};
 
-    if (!email || !password) {
-      return res.status(400).json({ error: 'Email y contraseña son obligatorios' });
+    if (typeof email !== 'string' || typeof password !== 'string') {
+      return res.status(400).json({ error: 'Formato de credenciales inválido' });
     }
 
     const emailClean = email.toLowerCase().trim();
+    if (!emailClean || !password) {
+      return res.status(400).json({ error: 'Email y contraseña son obligatorios' });
+    }
+
     const usuario = await Usuario.findOne({ email: emailClean });
     if (!usuario) {
       return res.status(401).json({ error: 'Credenciales incorrectas' });
@@ -207,6 +261,9 @@ app.get('/api/admin/usuarios', auth, esAdmin, async (req, res) => {
 app.delete('/api/admin/usuarios/:id', auth, esAdmin, async (req, res) => {
   try {
     const userIdToDelete = req.params.id;
+    if (!esObjectIdValido(userIdToDelete)) {
+      return res.status(400).json({ error: 'ID de usuario inválido.' });
+    }
 
     // Prevenir que el admin se elimine a sí mismo
     if (userIdToDelete === req.usuarioId.toString()) {
@@ -254,8 +311,28 @@ app.get('/api/transacciones', auth, async (req, res) => {
 
 app.post('/api/transacciones', auth, async (req, res) => {
   try {
-    const { tipo, categoria, monto, descripcion, mes, fecha } = req.body;
-    const nueva = new Transaccion({ usuarioId: req.usuarioId, tipo, categoria, monto, descripcion, mes, fecha });
+    const { tipo, categoria, monto, descripcion, mes, fecha } = req.body || {};
+
+    if (
+      typeof tipo !== 'string' || !TIPOS_VALIDOS.includes(tipo) ||
+      !esTextoNoVacio(categoria) ||
+      typeof monto !== 'number' || !Number.isFinite(monto) || monto < 0 ||
+      (descripcion !== undefined && typeof descripcion !== 'string') ||
+      typeof mes !== 'string' || !MES_REGEX.test(mes) ||
+      (fecha !== undefined && typeof fecha !== 'string' && typeof fecha !== 'number')
+    ) {
+      return res.status(400).json({ error: 'Datos de transacción inválidos' });
+    }
+
+    const nueva = new Transaccion({
+      usuarioId: req.usuarioId,
+      tipo,
+      categoria: categoria.trim(),
+      monto,
+      descripcion: descripcion ? descripcion.trim() : '',
+      mes,
+      fecha
+    });
     await nueva.save();
     res.status(201).json({ mensaje: 'Transacción guardada', transaccion: nueva });
   } catch (error) {
@@ -265,10 +342,14 @@ app.post('/api/transacciones', auth, async (req, res) => {
 
 app.delete('/api/transacciones/mes/:mes/tipo/:tipo', auth, async (req, res) => {
   try {
+    const { mes, tipo } = req.params;
+    if (!MES_REGEX.test(mes) || !TIPOS_VALIDOS.includes(tipo)) {
+      return res.status(400).json({ error: 'Parámetros de mes o tipo inválidos' });
+    }
     const result = await Transaccion.deleteMany({
       usuarioId: req.usuarioId,
-      mes:  req.params.mes,
-      tipo: req.params.tipo
+      mes,
+      tipo
     });
     res.json({ mensaje: result.deletedCount + ' transacción(es) eliminada(s)' });
   } catch (error) {
@@ -278,6 +359,9 @@ app.delete('/api/transacciones/mes/:mes/tipo/:tipo', auth, async (req, res) => {
 
 app.delete('/api/transacciones/:id', auth, async (req, res) => {
   try {
+    if (!esObjectIdValido(req.params.id)) {
+      return res.status(400).json({ error: 'ID de transacción inválido' });
+    }
     const result = await Transaccion.findOneAndDelete({ _id: req.params.id, usuarioId: req.usuarioId });
     if (!result) return res.status(404).json({ error: 'Transacción no encontrada' });
     res.json({ mensaje: 'Transacción eliminada' });
@@ -301,8 +385,11 @@ app.get('/api/categorias', auth, async (req, res) => {
 
 app.post('/api/categorias', auth, async (req, res) => {
   try {
-    const { nombre, tipo } = req.body;
-    const nueva = new Categoria({ usuarioId: req.usuarioId, nombre, tipo });
+    const { nombre, tipo } = req.body || {};
+    if (!esTextoNoVacio(nombre) || typeof tipo !== 'string' || !TIPOS_VALIDOS.includes(tipo)) {
+      return res.status(400).json({ error: 'Nombre y tipo válido son obligatorios' });
+    }
+    const nueva = new Categoria({ usuarioId: req.usuarioId, nombre: nombre.trim(), tipo });
     await nueva.save();
     res.status(201).json({ mensaje: 'Categoría agregada', categoria: nueva });
   } catch (error) {
@@ -312,11 +399,17 @@ app.post('/api/categorias', auth, async (req, res) => {
 
 app.put('/api/categorias/:id', auth, async (req, res) => {
   try {
-    const { nombre } = req.body;
+    if (!esObjectIdValido(req.params.id)) {
+      return res.status(400).json({ error: 'ID de categoría inválido' });
+    }
+    const { nombre } = req.body || {};
+    if (!esTextoNoVacio(nombre)) {
+      return res.status(400).json({ error: 'El nombre de la categoría debe ser un texto válido' });
+    }
     const updated = await Categoria.findOneAndUpdate(
       { _id: req.params.id, usuarioId: req.usuarioId },
-      { nombre },
-      { new: true, runValidators: true }
+      { $set: { nombre: nombre.trim() } },
+      { returnDocument: 'after', runValidators: true }
     );
     if (!updated) return res.status(404).json({ error: 'Categoría no encontrada' });
     res.json({ mensaje: 'Categoría actualizada', categoria: updated });
@@ -327,6 +420,9 @@ app.put('/api/categorias/:id', auth, async (req, res) => {
 
 app.delete('/api/categorias/:id', auth, async (req, res) => {
   try {
+    if (!esObjectIdValido(req.params.id)) {
+      return res.status(400).json({ error: 'ID de categoría inválido' });
+    }
     const result = await Categoria.findOneAndDelete({ _id: req.params.id, usuarioId: req.usuarioId });
     if (!result) return res.status(404).json({ error: 'Categoría no encontrada' });
     res.json({ mensaje: 'Categoría eliminada' });
@@ -350,11 +446,17 @@ app.get('/api/saldos', auth, async (req, res) => {
 
 app.put('/api/saldos/:mes', auth, async (req, res) => {
   try {
-    const { monto } = req.body;
+    if (!MES_REGEX.test(req.params.mes)) {
+      return res.status(400).json({ error: 'El formato del mes debe ser YYYY-MM' });
+    }
+    const { monto } = req.body || {};
+    if (typeof monto !== 'number' || !Number.isFinite(monto) || monto < 0) {
+      return res.status(400).json({ error: 'El monto debe ser un número válido mayor o igual a 0' });
+    }
     const saldo = await SaldoInicial.findOneAndUpdate(
       { mes: req.params.mes, usuarioId: req.usuarioId },
-      { monto },
-      { new: true, upsert: true, runValidators: true, setDefaultsOnInsert: true }
+      { $set: { monto } },
+      { returnDocument: 'after', upsert: true, runValidators: true, setDefaultsOnInsert: true }
     );
     res.json({ mensaje: 'Saldo inicial guardado', saldo });
   } catch (error) {
