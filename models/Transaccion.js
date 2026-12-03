@@ -14,7 +14,8 @@ const transaccionSchema = new mongoose.Schema({
   categoria: {
     type: String,
     required: [true, 'La categoría es obligatoria'],
-    trim: true
+    trim: true,
+    maxlength: [60, 'La categoría no puede exceder 60 caracteres']
   },
   monto: {
     type: Number,
@@ -24,6 +25,7 @@ const transaccionSchema = new mongoose.Schema({
   descripcion: {
     type: String,
     trim: true,
+    maxlength: [200, 'La descripción no puede exceder 200 caracteres'],
     default: ''
   },
   mes: {

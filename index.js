@@ -8,6 +8,7 @@ if (!process.env.RENDER) {
 const express   = require('express');
 const mongoose  = require('mongoose');
 const cors      = require('cors');
+const helmet    = require('helmet');
 const path      = require('path');
 const jwt       = require('jsonwebtoken');
 const rateLimit = require('express-rate-limit');
@@ -26,8 +27,32 @@ const app = express();
 // Confiar en el primer proxy inverso (necesario en Render para detectar la IP real de cada visitante)
 app.set('trust proxy', 1);
 
-// Middlewares
-app.use(cors());
+// Cabeceras de seguridad HTTP (CSP, anti-clickjacking, anti-sniffing, HSTS)
+app.use(helmet({
+  contentSecurityPolicy: {
+    directives: {
+      defaultSrc: ["'self'"],
+      scriptSrc: ["'self'"],
+      scriptSrcAttr: ["'none'"],
+      styleSrc: ["'self'", "'unsafe-inline'", "https://fonts.googleapis.com"],
+      fontSrc: ["'self'", "https://fonts.gstatic.com"],
+      imgSrc: ["'self'", "data:"],
+      connectSrc: ["'self'", "https://mindicador.cl"],
+      objectSrc: ["'none'"],
+      frameAncestors: ["'none'"],
+      baseUri: ["'self'"],
+      formAction: ["'self'"],
+      upgradeInsecureRequests: process.env.RENDER ? [] : null
+    }
+  },
+  frameguard: { action: 'deny' }
+}));
+
+// Restringir CORS: deshabilitado para dominios externos por defecto (mismo origen permitido nativamente)
+const corsOrigins = process.env.CORS_ORIGIN
+  ? process.env.CORS_ORIGIN.split(',').map(o => o.trim())
+  : false;
+app.use(cors({ origin: corsOrigins }));
 app.use(express.json({ limit: '10kb' }));
 
 // Manejo limpio de JSON malformado o que supere el límite de 10 KB

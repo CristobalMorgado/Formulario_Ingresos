@@ -9,7 +9,9 @@ const categoriaSchema = new mongoose.Schema({
   nombre: {
     type: String,
     required: [true, 'El nombre es obligatorio'],
-    trim: true
+    trim: true,
+    minlength: [1, 'El nombre no puede estar vacío'],
+    maxlength: [60, 'El nombre no puede exceder 60 caracteres']
   },
   tipo: {
     type: String,

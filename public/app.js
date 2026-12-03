@@ -248,7 +248,7 @@
 
           var actionBtn = '';
           if (!isSelf && !isAdmin) {
-            actionBtn = '<button class="btn btn--sm btn--danger" data-action="deleteUser" data-id="' + u._id + '" data-email="' + sanitizeString(u.email) + '">Eliminar</button>';
+            actionBtn = '<button class="btn btn--sm btn--danger" data-action="deleteUser" data-id="' + sanitizeString(u._id) + '" data-email="' + sanitizeString(u.email) + '">Eliminar</button>';
           } else if (isSelf) {
             actionBtn = '<span style="color:var(--text-muted);font-size:0.78rem;">(Tú)</span>';
           } else {
@@ -432,8 +432,9 @@
   }
 
   function sanitizeString(str) {
-    return String(str).replace(/[<>"']/g, function (ch) {
+    return String(str).replace(/[&<>"']/g, function (ch) {
       switch (ch) {
+        case '&': return '&amp;';
         case '<': return '&lt;';
         case '>': return '&gt;';
         case '"': return '&quot;';
@@ -533,10 +534,14 @@
     el.innerHTML =
       '<div class="loading-overlay__box">' +
         '<span style="font-size:2.5rem">⚠️</span>' +
-        '<p style="color:#f87171;font-weight:600;margin-top:12px">' + (msg || 'Error al conectar con el servidor') + '</p>' +
-        '<p style="color:var(--text-muted);font-size:0.85rem;margin-top:6px">Asegúrate de que el backend esté corriendo en http://localhost:3000</p>' +
-        '<button class="btn btn--ghost" style="margin-top:18px" onclick="location.reload()">Reintentar</button>' +
+        '<p style="color:#f87171;font-weight:600;margin-top:12px">' + sanitizeString(msg || 'Error al conectar con el servidor') + '</p>' +
+        '<p style="color:var(--text-muted);font-size:0.85rem;margin-top:6px">Verifica tu conexión e intenta nuevamente.</p>' +
+        '<button class="btn btn--ghost" id="retryApiBtn" style="margin-top:18px">Reintentar</button>' +
       '</div>';
+    var retryBtn = document.getElementById('retryApiBtn');
+    if (retryBtn) {
+      retryBtn.addEventListener('click', function () { location.reload(); });
+    }
     el.removeAttribute('hidden');
   }
 
@@ -1103,7 +1108,7 @@
     } else {
       categories.forEach(function (cat) {
         listHtml +=
-          '<div class="cat-item" data-cat-id="' + cat._id + '" data-cat="' + sanitizeString(cat.nombre) + '">' +
+          '<div class="cat-item" data-cat-id="' + sanitizeString(cat._id) + '" data-cat="' + sanitizeString(cat.nombre) + '">' +
             '<span class="cat-item__name">' + sanitizeString(cat.nombre) + '</span>' +
             '<div class="cat-item__actions">' +
               '<button class="cat-item__btn" data-action="editCat" title="Editar">✏️</button>' +
