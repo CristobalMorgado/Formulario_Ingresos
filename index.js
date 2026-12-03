@@ -26,8 +26,8 @@ const app = express();
 app.use(cors());
 app.use(express.json());
 
-// Servir el frontend estático
-app.use(express.static(__dirname));
+// Servir únicamente el frontend estático desde /public (sin exponer archivos del backend)
+app.use(express.static(path.join(__dirname, 'public')));
 
 // Conexión a MongoDB Atlas
 mongoose.connect(process.env.MONGO_URI)

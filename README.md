@@ -1,6 +1,6 @@
 # 💳 Billetera.JS — Control Financiero Personal (Full-Stack Multi-Usuario)
 
-![Billetera.JS](wallet-icon.png)
+![Billetera.JS](public/wallet-icon.png)
 
 Aplicación web Full-Stack de control de finanzas personales desplegada en producción. Construida con **HTML5**, **CSS3**, **Vanilla JavaScript** en el frontend, y **Node.js + Express + MongoDB Atlas** en el backend.
 
@@ -51,14 +51,11 @@ Aplicación web Full-Stack de control de finanzas personales desplegada en produ
 
 ```text
 Proyecto_Formulario/
+├── public/             → Frontend público aislado (index.html, style.css, app.js, wallet-icon.png)
 ├── models/             → Modelos de Mongoose (Usuario, Transaccion, Categoria, SaldoInicial)
 ├── middleware/         → Middlewares de autenticación JWT (auth.js)
 ├── index.js            → Servidor principal Node.js / Express API REST
-├── index.html          → Estructura principal y pantallas de Autenticación / App
-├── style.css           → Estilos, variables CSS, animaciones y diseño responsivo
-├── app.js              → Lógica del cliente, manejo de estado y llamadas a la API
 ├── package.json        → Dependencias y scripts de ejecución (npm start)
-├── wallet-icon.png     → Logotipo oficial
 └── README.md           → Documentación del proyecto
 ```
 
