@@ -1,41 +1,41 @@
-# 💳 Billetera.JS — Control Financiero Personal (Full-Stack Multi-Usuario)
+# Billetera.JS — Control Financiero Personal (Full-Stack Multi-Usuario)
 
-![Billetera.JS](public/wallet-icon.png)
+
 
 Aplicación web Full-Stack de control de finanzas personales desplegada en producción. Construida con **HTML5**, **CSS3**, **Vanilla JavaScript** en el frontend, y **Node.js + Express + MongoDB Atlas** en el backend.
 
-🌐 **Sitio Web en Vivo**: [https://billetera-js.onrender.com/](https://billetera-js.onrender.com/)
+**Sitio Web en Vivo**: [https://billetera-js.onrender.com/](https://billetera-js.onrender.com/)
 
 ---
 
-## ✨ Características Principales
+## Características Principales
 
-- 🔐 **Sistema de Usuarios y Autenticación JWT**:
+- **Sistema de Usuarios y Autenticación JWT**:
   - Registro de cuenta e inicio de sesión seguro con contraseñas encriptadas mediante `bcryptjs`.
   - Tokens de sesión JSON Web Token (JWT) almacenados en `localStorage` con expiración de 7 días.
   - Aislamiento estricto de datos: cada usuario interactúa únicamente con su propia información (`usuarioId`).
 
-- 👑 **Panel de Administración (Admin Portal)**:
+- **Panel de Administración (Admin Portal)**:
   - Rol de Administrador asignado de forma segura mediante rol en base de datos y variable de entorno `ADMIN_EMAIL`.
-  - Botón interactivo **`👥 Usuarios`** exclusivo en el header.
+  - Botón interactivo **` Usuarios`** exclusivo en el header.
   - Tabla de gestión que permite ver usuarios registrados, sus fechas de ingreso, cantidad de transacciones creadas y eliminar cuentas con limpieza en cascada de sus registros en MongoDB Atlas.
 
-- 📊 **Gestión Financiera Mensual**:
+- **Gestión Financiera Mensual**:
   - **Transacciones unificadas**: Ingresos y egresos clasificados por categoría, fecha y mes.
   - **Saldos iniciales independientes**: Cada mes mantiene su propio saldo inicial guardado en la nube.
   - **Categorías personalizables**: Se inicia con 2 términos genéricos de ejemplo (`Servicios Básicos` y `Varios`) para que cada usuario cree sus propias categorías.
   - **Gráfico comparativo de egresos**: Barras con gradientes para análisis mensual y vista comparativa paralela entre dos meses.
 
-- 📈 **Indicadores Económicos Diarios**:
+- **Indicadores Económicos Diarios**:
   - Integración en tiempo real con la API de `mindicador.cl` para mostrar el valor del Dólar Observado, UF, Euro y UTM en Chile.
 
-- 📱 **Diseño 100% Responsivo y Premium**:
+- **Diseño 100% Responsivo y Premium**:
   - Estética *Glassmorphism*, gradientes animados, micro-interacciones y tipografía Inter.
   - Adaptabilidad fluida para celulares y dispositivos móviles.
 
 ---
 
-## 🛠️ Tecnologías Utilizadas
+## Tecnologías Utilizadas
 
 | Capa | Tecnología | Descripción |
 |------|------------|-------------|
@@ -47,7 +47,7 @@ Aplicación web Full-Stack de control de finanzas personales desplegada en produ
 
 ---
 
-## 📁 Estructura del Proyecto
+## Estructura del Proyecto
 
 ```text
 Proyecto_Formulario/
@@ -61,7 +61,7 @@ Proyecto_Formulario/
 
 ---
 
-## 🚀 Instalación y Ejecución Local
+## Instalación y Ejecución Local
 
 1. **Clonar el repositorio**:
    ```bash
@@ -91,7 +91,8 @@ Proyecto_Formulario/
 
 ---
 
-## 👨‍💻 Autor
+## Autor
 
 **Cristóbal Morgado**  
-PROYECTO DESARROLLADO PARA INACAP 2026 — EVA 2 (Front End)
+PROYECTO DESARROLLADO PARA INACAP 2026 — (Front End)
+CON EVOLUCION A UNA WEB COMPLETA DE GESTION FINANCIERA REAL.
