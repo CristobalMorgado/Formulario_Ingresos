@@ -361,6 +361,8 @@
     dom.monthLabel      = document.getElementById('monthLabel');
     dom.monthPickerBtn  = document.getElementById('monthPickerBtn');
     dom.monthDropdown   = document.getElementById('monthDropdown');
+    dom.prevMonthBtn    = document.getElementById('prevMonthBtn');
+    dom.nextMonthBtn    = document.getElementById('nextMonthBtn');
     dom.prevYear        = document.getElementById('prevYear');
     dom.nextYear        = document.getElementById('nextYear');
     dom.incomeList = document.getElementById('incomeList');
@@ -1426,6 +1428,22 @@
         dom.monthPickerBtn.setAttribute('aria-expanded', 'true');
       }
     });
+
+    if (dom.prevMonthBtn) {
+      dom.prevMonthBtn.addEventListener('click', function () {
+        state.selectedMonth = addMonths(state.selectedMonth, -1);
+        saveState();
+        render();
+      });
+    }
+
+    if (dom.nextMonthBtn) {
+      dom.nextMonthBtn.addEventListener('click', function () {
+        state.selectedMonth = addMonths(state.selectedMonth, 1);
+        saveState();
+        render();
+      });
+    }
 
     // Cerrar dropdown al hacer clic fuera
     document.addEventListener('click', function () {
