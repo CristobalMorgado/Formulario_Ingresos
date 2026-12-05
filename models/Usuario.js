@@ -1,13 +1,17 @@
 const mongoose = require('mongoose');
 const bcrypt   = require('bcryptjs');
 
+const NOMBRE_REGEX = /^[a-zA-Z0-9\s.\-ñÑáéíóúÁÉÍÓÚüÜ]+$/;
+const EMAIL_REGEX  = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
 const usuarioSchema = new mongoose.Schema({
   nombre: {
     type: String,
     required: [true, 'El nombre es obligatorio'],
     trim: true,
     minlength: [2, 'El nombre debe tener al menos 2 caracteres'],
-    maxlength: [50, 'El nombre no puede exceder 50 caracteres']
+    maxlength: [50, 'El nombre no puede exceder 50 caracteres'],
+    match: [NOMBRE_REGEX, 'El nombre contiene caracteres no permitidos']
   },
   email: {
     type: String,
@@ -15,7 +19,8 @@ const usuarioSchema = new mongoose.Schema({
     unique: true,
     trim: true,
     lowercase: true,
-    match: [/^\S+@\S+\.\S+$/, 'Ingresa un email válido']
+    maxlength: [254, 'El email no puede exceder 254 caracteres'],
+    match: [EMAIL_REGEX, 'Ingresa un email válido']
   },
   password: {
     type: String,
@@ -27,15 +32,42 @@ const usuarioSchema = new mongoose.Schema({
     type: String,
     enum: ['user', 'admin'],
     default: 'user'
+  },
+  activo: {
+    type: Boolean,
+    default: true
+  },
+  tokenVersion: {
+    type: Number,
+    default: 0,
+    min: 0
+  },
+  debeCambiarPassword: {
+    type: Boolean,
+    default: false
   }
 }, {
-  timestamps: true
+  timestamps: true,
+  toJSON: {
+    transform: function (_doc, ret) {
+      delete ret.password;
+      delete ret.__v;
+      return ret;
+    }
+  },
+  toObject: {
+    transform: function (_doc, ret) {
+      delete ret.password;
+      delete ret.__v;
+      return ret;
+    }
+  }
 });
 
-// Encriptar contraseña antes de guardar
+// Encriptar contraseña antes de guardar (costo 12 recomendado por OWASP)
 usuarioSchema.pre('save', async function () {
   if (!this.isModified('password')) return;
-  const salt = await bcrypt.genSalt(10);
+  const salt = await bcrypt.genSalt(12);
   this.password = await bcrypt.hash(this.password, salt);
 });
 
@@ -45,3 +77,5 @@ usuarioSchema.methods.compararPassword = async function (candidata) {
 };
 
 module.exports = mongoose.model('Usuario', usuarioSchema);
+module.exports.NOMBRE_REGEX = NOMBRE_REGEX;
+module.exports.EMAIL_REGEX = EMAIL_REGEX;

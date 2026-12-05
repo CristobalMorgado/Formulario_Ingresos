@@ -11,6 +11,7 @@ const cors      = require('cors');
 const helmet    = require('helmet');
 const path      = require('path');
 const jwt       = require('jsonwebtoken');
+const bcrypt    = require('bcryptjs');
 const rateLimit = require('express-rate-limit');
 require('dotenv').config();
 
@@ -18,7 +19,11 @@ const Transaccion  = require('./models/Transaccion');
 const Categoria    = require('./models/Categoria');
 const SaldoInicial = require('./models/SaldoInicial');
 const Usuario      = require('./models/Usuario');
+const { NOMBRE_REGEX, EMAIL_REGEX } = require('./models/Usuario');
 const { auth, JWT_SECRET } = require('./middleware/auth');
+
+// Hash dummy de costo 12 para igualar tiempos de respuesta cuando el correo no existe en login
+const DUMMY_PASSWORD_HASH = bcrypt.hashSync('__billetera_timing_guard__', 12);
 
 const ADMIN_EMAIL = process.env.ADMIN_EMAIL ? process.env.ADMIN_EMAIL.toLowerCase().trim() : null;
 
@@ -96,6 +101,14 @@ const registroLimiter = rateLimit({
   message: { error: 'Demasiados intentos de registro desde esta conexión. Intenta más tarde.' }
 });
 
+const passwordChangeLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 minutos
+  limit: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Demasiados intentos de cambio de contraseña. Intenta nuevamente en 15 minutos.' }
+});
+
 app.use('/api', apiLimiter);
 
 // Protección contra inyección de operadores NoSQL ($gt, $ne, etc.) y prototype pollution
@@ -135,6 +148,30 @@ function esTextoNoVacio(val) {
 
 function esObjectIdValido(id) {
   return typeof id === 'string' && mongoose.Types.ObjectId.isValid(id);
+}
+
+function validarPasswordPolitica(password) {
+  if (typeof password !== 'string') {
+    return 'Formato de contraseña inválido.';
+  }
+  if (password.length < 8) {
+    return 'La contraseña debe tener al menos 8 caracteres.';
+  }
+  if (password.length > 72 || Buffer.byteLength(password, 'utf8') > 72) {
+    return 'La contraseña no puede exceder los 72 caracteres.';
+  }
+  return null;
+}
+
+function serializarUsuarioPublico(usuario) {
+  return {
+    id: usuario._id,
+    nombre: usuario.nombre,
+    email: usuario.email,
+    rol: tieneRolAdmin(usuario) ? 'admin' : 'user',
+    activo: usuario.activo !== false,
+    debeCambiarPassword: Boolean(usuario.debeCambiarPassword)
+  };
 }
 
 // Helpers para devolver errores seguros al cliente sin filtrar detalles internos de BD/servidor
@@ -186,7 +223,7 @@ mongoose.connect(process.env.MONGO_URI)
         const adminUser = await Usuario.findOne({ email: ADMIN_EMAIL });
         if (adminUser && adminUser.rol !== 'admin') {
           adminUser.rol = 'admin';
-          await adminUser.save();
+          await adminUser.save({ validateModifiedOnly: true });
           console.log('👑 Rol Admin sincronizado desde variable de entorno');
         }
       }
@@ -196,13 +233,23 @@ mongoose.connect(process.env.MONGO_URI)
   })
   .catch((error) => console.error('❌ Error de conexión a MongoDB:', error));
 
-// Generar token JWT
-function generarToken(usuario) {
+// Generar token JWT con versión de token (tv) y scope
+function generarToken(usuario, opciones = {}) {
   const esAdmin = tieneRolAdmin(usuario);
+  const scope = opciones.scope === 'force_password_change' ? 'force_password_change' : 'full';
+  const expiresIn = scope === 'force_password_change' ? '15m' : '7d';
+  const tv = typeof usuario.tokenVersion === 'number' ? usuario.tokenVersion : 0;
   return jwt.sign(
-    { id: usuario._id, email: usuario.email, nombre: usuario.nombre, rol: esAdmin ? 'admin' : 'user' },
+    {
+      id: usuario._id.toString(),
+      email: usuario.email,
+      nombre: usuario.nombre,
+      rol: esAdmin ? 'admin' : 'user',
+      tv,
+      scope
+    },
     JWT_SECRET,
-    { expiresIn: '7d' }
+    { expiresIn }
   );
 }
 
@@ -241,8 +288,17 @@ app.post('/api/auth/registro', registroLimiter, async (req, res) => {
       return res.status(400).json({ error: 'Todos los campos son obligatorios' });
     }
 
-    if (password.length < 8 || password.length > 72 || Buffer.byteLength(password, 'utf8') > 72) {
-      return res.status(400).json({ error: 'La contraseña debe tener entre 8 y 72 caracteres' });
+    if (nombreClean.length < 2 || nombreClean.length > 50 || !NOMBRE_REGEX.test(nombreClean)) {
+      return res.status(400).json({ error: 'El nombre debe tener entre 2 y 50 caracteres válidos' });
+    }
+
+    if (emailClean.length > 254 || !EMAIL_REGEX.test(emailClean)) {
+      return res.status(400).json({ error: 'Ingresa un correo electrónico válido' });
+    }
+
+    const errorPassword = validarPasswordPolitica(password);
+    if (errorPassword) {
+      return res.status(400).json({ error: errorPassword });
     }
 
     const existe = await Usuario.findOne({ email: emailClean });
@@ -251,14 +307,22 @@ app.post('/api/auth/registro', registroLimiter, async (req, res) => {
     }
 
     const rol = ADMIN_EMAIL && emailClean === ADMIN_EMAIL ? 'admin' : 'user';
-    const usuario = new Usuario({ nombre: nombreClean, email: emailClean, password, rol });
+    const usuario = new Usuario({
+      nombre: nombreClean,
+      email: emailClean,
+      password,
+      rol,
+      activo: true,
+      tokenVersion: 0,
+      debeCambiarPassword: false
+    });
     await usuario.save();
 
-    const token = generarToken(usuario);
+    const token = generarToken(usuario, { scope: 'full' });
     res.status(201).json({
       mensaje: 'Cuenta creada exitosamente',
       token,
-      usuario: { id: usuario._id, nombre: usuario.nombre, email: usuario.email, rol: usuario.rol }
+      usuario: serializarUsuarioPublico(usuario)
     });
   } catch (error) {
     manejarErrorSolicitud(res, error, 'POST /api/auth/registro');
@@ -279,12 +343,13 @@ app.post('/api/auth/login', loginLimiter, async (req, res) => {
       return res.status(400).json({ error: 'Email y contraseña son obligatorios' });
     }
 
-    if (Buffer.byteLength(password, 'utf8') > 72) {
+    if (emailClean.length > 254 || Buffer.byteLength(password, 'utf8') > 72) {
       return res.status(401).json({ error: 'Credenciales incorrectas' });
     }
 
     const usuario = await Usuario.findOne({ email: emailClean });
     if (!usuario) {
+      await bcrypt.compare(password, DUMMY_PASSWORD_HASH);
       return res.status(401).json({ error: 'Credenciales incorrectas' });
     }
 
@@ -293,17 +358,26 @@ app.post('/api/auth/login', loginLimiter, async (req, res) => {
       return res.status(401).json({ error: 'Credenciales incorrectas' });
     }
 
+    // Verificar cuenta activa solo después de validar credenciales (evita enumeración)
+    if (usuario.activo === false) {
+      return res.status(403).json({
+        error: 'Esta cuenta se encuentra desactivada. Contacta al administrador.',
+        code: 'ACCOUNT_DISABLED'
+      });
+    }
+
     // Si es el admin y su rol aún no es admin en la BD, actualizarlo
     if (ADMIN_EMAIL && emailClean === ADMIN_EMAIL && usuario.rol !== 'admin') {
       usuario.rol = 'admin';
-      await usuario.save();
+      await usuario.save({ validateModifiedOnly: true });
     }
 
-    const token = generarToken(usuario);
+    const scope = usuario.debeCambiarPassword ? 'force_password_change' : 'full';
+    const token = generarToken(usuario, { scope });
     res.json({
       mensaje: 'Inicio de sesión exitoso',
       token,
-      usuario: { id: usuario._id, nombre: usuario.nombre, email: usuario.email, rol: tieneRolAdmin(usuario) ? 'admin' : 'user' }
+      usuario: serializarUsuarioPublico(usuario)
     });
   } catch (error) {
     manejarErrorServidor(res, error, 'POST /api/auth/login');
@@ -317,10 +391,64 @@ app.get('/api/auth/me', auth, async (req, res) => {
     if (!usuario) return res.status(404).json({ error: 'Usuario no encontrado' });
     res.json({
       ...usuario.toObject(),
-      rol: tieneRolAdmin(usuario) ? 'admin' : 'user'
+      rol: tieneRolAdmin(usuario) ? 'admin' : 'user',
+      activo: usuario.activo !== false,
+      debeCambiarPassword: Boolean(usuario.debeCambiarPassword)
     });
   } catch (error) {
     manejarErrorServidor(res, error, 'GET /api/auth/me');
+  }
+});
+
+// PUT /api/auth/mi-password — cambiar la contraseña propia (invalida sesiones anteriores)
+app.put('/api/auth/mi-password', auth, passwordChangeLimiter, async (req, res) => {
+  try {
+    const { passwordActual, nuevaPassword } = req.body || {};
+
+    if (typeof passwordActual !== 'string' || typeof nuevaPassword !== 'string') {
+      return res.status(400).json({ error: 'Formato de datos inválido.' });
+    }
+
+    if (!passwordActual || Buffer.byteLength(passwordActual, 'utf8') > 72) {
+      return res.status(401).json({ error: 'La contraseña actual es incorrecta.' });
+    }
+
+    const errorNueva = validarPasswordPolitica(nuevaPassword);
+    if (errorNueva) {
+      return res.status(400).json({ error: errorNueva });
+    }
+
+    const usuario = await Usuario.findById(req.usuarioId);
+    if (!usuario) {
+      return res.status(404).json({ error: 'Usuario no encontrado.' });
+    }
+
+    if (usuario.activo === false) {
+      return res.status(401).json({ error: 'Esta cuenta ha sido desactivada.', code: 'ACCOUNT_DISABLED' });
+    }
+
+    const actualValida = await usuario.compararPassword(passwordActual);
+    if (!actualValida) {
+      return res.status(401).json({ error: 'La contraseña actual es incorrecta.' });
+    }
+
+    if (nuevaPassword === passwordActual) {
+      return res.status(400).json({ error: 'La nueva contraseña debe ser distinta a la contraseña actual.' });
+    }
+
+    usuario.password = nuevaPassword;
+    usuario.debeCambiarPassword = false;
+    usuario.tokenVersion = (typeof usuario.tokenVersion === 'number' ? usuario.tokenVersion : 0) + 1;
+    await usuario.save({ validateModifiedOnly: true });
+
+    const token = generarToken(usuario, { scope: 'full' });
+    res.json({
+      mensaje: 'Contraseña actualizada correctamente.',
+      token,
+      usuario: serializarUsuarioPublico(usuario)
+    });
+  } catch (error) {
+    manejarErrorSolicitud(res, error, 'PUT /api/auth/mi-password');
   }
 });
 
@@ -328,12 +456,12 @@ app.get('/api/auth/me', auth, async (req, res) => {
 // PANEL DE ADMINISTRACIÓN (Solo Admin)
 // ============================================================
 
-// GET /api/admin/usuarios — listar todos los usuarios con conteo de datos
+// GET /api/admin/usuarios — listar todos los usuarios con estado y conteo de datos
 app.get('/api/admin/usuarios', auth, esAdmin, async (req, res) => {
   try {
     const usuarios = await Usuario.find().select('-password').sort({ createdAt: -1 });
 
-    // Para cada usuario, contar sus transacciones
+    // Para cada usuario, contar sus transacciones y categorías
     const listaConEstadisticas = await Promise.all(
       usuarios.map(async (u) => {
         const txCount  = await Transaccion.countDocuments({ usuarioId: u._id });
@@ -343,6 +471,8 @@ app.get('/api/admin/usuarios', auth, esAdmin, async (req, res) => {
           nombre: u.nombre,
           email: u.email,
           rol: tieneRolAdmin(u) ? 'admin' : 'user',
+          activo: u.activo !== false,
+          debeCambiarPassword: Boolean(u.debeCambiarPassword),
           createdAt: u.createdAt,
           txCount,
           catCount
@@ -353,6 +483,207 @@ app.get('/api/admin/usuarios', auth, esAdmin, async (req, res) => {
     res.json(listaConEstadisticas);
   } catch (error) {
     manejarErrorServidor(res, error, 'GET /api/admin/usuarios');
+  }
+});
+
+// PUT /api/admin/usuarios/:id — editar correo y/o nombre de un usuario
+app.put('/api/admin/usuarios/:id', auth, esAdmin, async (req, res) => {
+  try {
+    const targetId = req.params.id;
+    if (!esObjectIdValido(targetId)) {
+      return res.status(400).json({ error: 'ID de usuario inválido.' });
+    }
+
+    const { nombre, email } = req.body || {};
+    if (nombre === undefined && email === undefined) {
+      return res.status(400).json({ error: 'Debes indicar al menos un campo a actualizar (nombre o email).' });
+    }
+
+    const usuarioTarget = await Usuario.findById(targetId);
+    if (!usuarioTarget) {
+      return res.status(404).json({ error: 'Usuario no encontrado.' });
+    }
+
+    const esMismoUsuario = usuarioTarget._id.toString() === req.usuarioId;
+    if (!esMismoUsuario && tieneRolAdmin(usuarioTarget)) {
+      return res.status(403).json({ error: 'No puedes modificar la cuenta de otro administrador.' });
+    }
+
+    if (nombre !== undefined) {
+      if (typeof nombre !== 'string') {
+        return res.status(400).json({ error: 'Formato de nombre inválido.' });
+      }
+      const nombreClean = nombre.trim();
+      if (nombreClean.length < 2 || nombreClean.length > 50 || !NOMBRE_REGEX.test(nombreClean)) {
+        return res.status(400).json({ error: 'El nombre debe tener entre 2 y 50 caracteres válidos.' });
+      }
+      usuarioTarget.nombre = nombreClean;
+    }
+
+    let emailCambio = false;
+    if (email !== undefined) {
+      if (typeof email !== 'string') {
+        return res.status(400).json({ error: 'Formato de correo inválido.' });
+      }
+      const emailClean = email.toLowerCase().trim();
+      if (!emailClean || emailClean.length > 254 || !EMAIL_REGEX.test(emailClean)) {
+        return res.status(400).json({ error: 'Ingresa un correo electrónico válido.' });
+      }
+      if (ADMIN_EMAIL && emailClean === ADMIN_EMAIL && !esMismoUsuario) {
+        return res.status(400).json({ error: 'Ese correo está reservado para la administración del sistema.' });
+      }
+      const duplicado = await Usuario.findOne({
+        email: emailClean,
+        _id: mongoose.trusted({ $ne: usuarioTarget._id })
+      });
+      if (duplicado) {
+        return res.status(400).json({ error: 'Este correo electrónico ya está registrado por otra cuenta.' });
+      }
+      if (emailClean !== usuarioTarget.email) {
+        usuarioTarget.email = emailClean;
+        emailCambio = true;
+      }
+    }
+
+    if (emailCambio) {
+      usuarioTarget.tokenVersion = (typeof usuarioTarget.tokenVersion === 'number' ? usuarioTarget.tokenVersion : 0) + 1;
+    }
+
+    await usuarioTarget.save({ validateModifiedOnly: true });
+
+    const respuesta = {
+      mensaje: 'Datos del usuario actualizados correctamente.',
+      usuario: {
+        _id: usuarioTarget._id,
+        nombre: usuarioTarget.nombre,
+        email: usuarioTarget.email,
+        rol: tieneRolAdmin(usuarioTarget) ? 'admin' : 'user',
+        activo: usuarioTarget.activo !== false,
+        debeCambiarPassword: Boolean(usuarioTarget.debeCambiarPassword)
+      }
+    };
+    if (esMismoUsuario) {
+      respuesta.token = generarToken(usuarioTarget, { scope: 'full' });
+    }
+
+    res.json(respuesta);
+  } catch (error) {
+    manejarErrorSolicitud(res, error, 'PUT /api/admin/usuarios/:id');
+  }
+});
+
+// PUT /api/admin/usuarios/:id/password — cambiar contraseña de un usuario (o propia verificando la actual)
+app.put('/api/admin/usuarios/:id/password', auth, esAdmin, passwordChangeLimiter, async (req, res) => {
+  try {
+    const targetId = req.params.id;
+    if (!esObjectIdValido(targetId)) {
+      return res.status(400).json({ error: 'ID de usuario inválido.' });
+    }
+
+    const { nuevaPassword, forzarCambio, passwordActual } = req.body || {};
+
+    const errorNueva = validarPasswordPolitica(nuevaPassword);
+    if (errorNueva) {
+      return res.status(400).json({ error: errorNueva });
+    }
+
+    if (forzarCambio !== undefined && typeof forzarCambio !== 'boolean') {
+      return res.status(400).json({ error: 'El parámetro forzarCambio debe ser booleano.' });
+    }
+
+    const usuarioTarget = await Usuario.findById(targetId);
+    if (!usuarioTarget) {
+      return res.status(404).json({ error: 'Usuario no encontrado.' });
+    }
+
+    const esMismoUsuario = usuarioTarget._id.toString() === req.usuarioId;
+    if (!esMismoUsuario && tieneRolAdmin(usuarioTarget)) {
+      return res.status(403).json({ error: 'No puedes cambiar la contraseña de otro administrador.' });
+    }
+
+    if (esMismoUsuario) {
+      if (typeof passwordActual !== 'string' || !passwordActual || Buffer.byteLength(passwordActual, 'utf8') > 72) {
+        return res.status(401).json({ error: 'Debes ingresar tu contraseña actual correctamente.' });
+      }
+      const actualValida = await usuarioTarget.compararPassword(passwordActual);
+      if (!actualValida) {
+        return res.status(401).json({ error: 'La contraseña actual es incorrecta.' });
+      }
+      if (nuevaPassword === passwordActual) {
+        return res.status(400).json({ error: 'La nueva contraseña debe ser distinta a la actual.' });
+      }
+    }
+
+    usuarioTarget.password = nuevaPassword;
+    usuarioTarget.debeCambiarPassword = esMismoUsuario ? false : Boolean(forzarCambio);
+    usuarioTarget.tokenVersion = (typeof usuarioTarget.tokenVersion === 'number' ? usuarioTarget.tokenVersion : 0) + 1;
+    await usuarioTarget.save({ validateModifiedOnly: true });
+
+    const respuesta = {
+      mensaje: esMismoUsuario
+        ? 'Tu contraseña ha sido actualizada correctamente.'
+        : `Contraseña actualizada para ${usuarioTarget.email}. Sus sesiones anteriores fueron cerradas.`,
+      usuario: {
+        _id: usuarioTarget._id,
+        email: usuarioTarget.email,
+        debeCambiarPassword: Boolean(usuarioTarget.debeCambiarPassword)
+      }
+    };
+    if (esMismoUsuario) {
+      respuesta.token = generarToken(usuarioTarget, { scope: 'full' });
+    }
+
+    res.json(respuesta);
+  } catch (error) {
+    manejarErrorSolicitud(res, error, 'PUT /api/admin/usuarios/:id/password');
+  }
+});
+
+// PATCH /api/admin/usuarios/:id/estado — activar o desactivar cuenta de usuario
+app.patch('/api/admin/usuarios/:id/estado', auth, esAdmin, async (req, res) => {
+  try {
+    const targetId = req.params.id;
+    if (!esObjectIdValido(targetId)) {
+      return res.status(400).json({ error: 'ID de usuario inválido.' });
+    }
+
+    const { activo } = req.body || {};
+    if (typeof activo !== 'boolean') {
+      return res.status(400).json({ error: 'El campo activo debe ser booleano (true o false).' });
+    }
+
+    if (targetId === req.usuarioId.toString()) {
+      return res.status(400).json({ error: 'No puedes desactivar tu propia cuenta de administrador.' });
+    }
+
+    const usuarioTarget = await Usuario.findById(targetId);
+    if (!usuarioTarget) {
+      return res.status(404).json({ error: 'Usuario no encontrado.' });
+    }
+
+    if (tieneRolAdmin(usuarioTarget)) {
+      return res.status(400).json({ error: 'No se puede desactivar una cuenta de administrador.' });
+    }
+
+    usuarioTarget.activo = activo;
+    if (!activo) {
+      usuarioTarget.tokenVersion = (typeof usuarioTarget.tokenVersion === 'number' ? usuarioTarget.tokenVersion : 0) + 1;
+    }
+    await usuarioTarget.save({ validateModifiedOnly: true });
+
+    res.json({
+      mensaje: activo
+        ? `Cuenta de ${usuarioTarget.email} activada correctamente.`
+        : `Cuenta de ${usuarioTarget.email} desactivada. Su acceso fue revocado de inmediato.`,
+      usuario: {
+        _id: usuarioTarget._id,
+        nombre: usuarioTarget.nombre,
+        email: usuarioTarget.email,
+        activo: usuarioTarget.activo
+      }
+    });
+  } catch (error) {
+    manejarErrorServidor(res, error, 'PATCH /api/admin/usuarios/:id/estado');
   }
 });
 
