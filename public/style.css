@@ -605,7 +605,7 @@ body::before {
   align-items: center;
   gap: 4px;
   position: relative;
-  z-index: 1;
+  z-index: 50;
 }
 
 .month-nav__hint {
@@ -712,15 +712,15 @@ body::before {
   left: 50%;
   right: auto;
   transform: translateX(-50%);
-  min-width: 220px;
-  background: linear-gradient(145deg, rgba(51, 65, 85, 0.96), rgba(38, 49, 68, 0.96));
-  border: 1px solid rgba(255, 255, 255, 0.22);
+  min-width: 232px;
+  max-width: calc(100vw - 24px);
+  background: linear-gradient(145deg, #334155, #1e293b);
+  background-origin: border-box;
+  border: 1px solid rgba(255, 255, 255, 0.24);
   border-radius: 14px;
   padding: 12px;
-  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.42);
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
-  z-index: 200;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.65);
+  z-index: 500;
   animation: pickerFadeIn 0.18s ease both;
 }
 
@@ -1763,14 +1763,16 @@ body::before {
 .modal-overlay {
   position: fixed;
   inset: 0;
-  background: rgba(2, 6, 23, 0.68);
+  height: 100vh;
+  height: 100dvh;
+  background: rgba(2, 6, 23, 0.72);
   backdrop-filter: blur(6px);
   -webkit-backdrop-filter: blur(6px);
   display: flex;
   align-items: center;
   justify-content: center;
   z-index: 9000;
-  padding: 16px;
+  padding: 20px 16px;
   opacity: 0;
   visibility: hidden;
   transition: opacity 0.25s ease, visibility 0.25s ease;
@@ -1790,7 +1792,8 @@ body::before {
   border-radius: 20px;
   width: 100%;
   max-width: 460px;
-  max-height: 88vh;
+  max-height: 86vh;
+  max-height: 86dvh;
   display: flex;
   flex-direction: column;
   color: var(--text-light-primary);
@@ -1819,6 +1822,7 @@ body::before {
   align-items: center;
   padding: 20px 22px 14px;
   border-bottom: 1px solid var(--border-glass);
+  flex-shrink: 0;
 }
 
 .modal__title {
@@ -1851,6 +1855,8 @@ body::before {
 .modal__body {
   padding: 18px 22px 22px;
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
   flex: 1;
 }
 
@@ -2870,18 +2876,21 @@ body::before {
   }
 
   .header {
+    position: relative;
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     row-gap: 10px;
     column-gap: 10px;
-    padding: 10px 14px;
+    padding: 12px 14px;
   }
 
   .header__brand {
+    order: 1;
     gap: 8px;
-    flex: 0 1 auto;
+    flex: 1 1 100%;
+    justify-content: center;
   }
 
   .header__icon-img {
@@ -2891,19 +2900,49 @@ body::before {
   }
 
   .header__title {
-    font-size: 0.96rem;
+    font-size: 1rem;
     white-space: nowrap;
   }
 
   .header__subtitle {
-    font-size: 0.78rem;
+    font-size: 0.82rem;
     display: inline;
   }
 
+  .header__actions {
+    order: 2;
+    justify-content: space-between;
+    width: 100%;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .header__welcome {
+    flex: 1 1 100%;
+    max-width: 100%;
+    height: 36px;
+    justify-content: center;
+  }
+
+  .header__logout,
+  .header__profile,
+  .header__admin {
+    flex: 1;
+    justify-content: center;
+    font-size: 0.82rem;
+    padding: 6px 12px;
+    height: 36px;
+  }
+
   .month-nav {
-    margin-left: auto;
-    gap: 3px;
+    order: 3;
+    width: 100%;
+    margin-left: 0;
+    padding-top: 8px;
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
+    gap: 4px;
     white-space: nowrap;
+    z-index: 50;
   }
 
   .month-nav__hint {
@@ -2912,12 +2951,12 @@ body::before {
   }
 
   .month-nav__controls {
-    gap: 4px;
+    gap: 6px;
   }
 
   .month-nav__arrow {
-    width: 32px;
-    height: 34px;
+    width: 34px;
+    height: 36px;
     border-radius: 10px;
   }
 
@@ -2927,35 +2966,12 @@ body::before {
 
   .month-picker__trigger {
     width: auto;
-    min-width: 124px;
-    padding: 0 10px;
-    font-size: 0.82rem;
-    height: 34px;
+    min-width: 156px;
+    padding: 0 12px;
+    font-size: 0.84rem;
+    height: 36px;
     border-radius: 10px;
-    gap: 4px;
-  }
-
-  .header__actions {
-    justify-content: flex-end;
-    width: 100%;
-    gap: 8px;
-    flex-wrap: wrap;
-  }
-
-  .header__welcome {
-    flex: 1 1 100%;
-    max-width: 100%;
-    height: 34px;
-  }
-
-  .header__logout,
-  .header__profile,
-  .header__admin {
-    flex: 1;
-    justify-content: center;
-    font-size: 0.8rem;
-    padding: 6px 10px;
-    height: 34px;
+    gap: 6px;
   }
 
   .profile-layout,
@@ -3019,13 +3035,19 @@ body::before {
     gap: 12px;
   }
 
+  .modal-overlay {
+    padding: max(22px, env(safe-area-inset-top)) 12px max(22px, env(safe-area-inset-bottom));
+  }
+
   .modal {
     max-width: 100%;
+    max-height: calc(100vh - 64px);
+    max-height: calc(100dvh - 44px);
     border-radius: 16px;
   }
 
   .modal__header {
-    padding: 14px 16px 10px;
+    padding: 14px 16px 12px;
   }
 
   .modal__body {
@@ -3034,6 +3056,18 @@ body::before {
 }
 
 @media (max-width: 600px) {
+  .profile-tabs {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 6px;
+  }
+
+  .profile-tab {
+    min-width: 0;
+    padding: 9px 8px;
+    font-size: 0.78rem;
+  }
+
   .donut__wrapper {
     flex-direction: column;
     align-items: center;
@@ -3052,11 +3086,11 @@ body::before {
 
 @media (max-width: 480px) {
   .header {
-    padding: 8px 10px;
+    padding: 10px 12px;
   }
 
   .header__title {
-    font-size: 0.88rem;
+    font-size: 0.94rem;
   }
 
   .header__subtitle,
@@ -3065,15 +3099,19 @@ body::before {
   }
 
   .month-nav__arrow {
-    width: 28px;
-    height: 32px;
+    width: 32px;
+    height: 34px;
   }
 
   .month-picker__trigger {
-    min-width: 112px;
-    height: 32px;
-    padding: 0 8px;
-    font-size: 0.78rem;
+    min-width: 148px;
+    height: 34px;
+    padding: 0 10px;
+    font-size: 0.82rem;
+  }
+
+  .profile-card {
+    padding: 14px;
   }
 
   .balance__card {
