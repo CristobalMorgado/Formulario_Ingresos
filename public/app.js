@@ -2232,6 +2232,9 @@
     dom.clearAllExpenses = document.getElementById('clearAllExpenses');
     dom.indicatorsGrid   = document.getElementById('indicatorsGrid');
     dom.indicatorsDate   = document.getElementById('indicatorsDate');
+    dom.nonCurrentMonthBanner = document.getElementById('nonCurrentMonthBanner');
+    dom.nonCurrentMonthText   = document.getElementById('nonCurrentMonthText');
+    dom.goCurrentMonthBtn     = document.getElementById('goCurrentMonthBtn');
   }
 
   // ============================================================
@@ -2395,8 +2398,137 @@
   // RENDER
   // ============================================================
 
+  var MODAL_CLOSE_TIMER = null;
+  var INITIAL_BALANCE_UNLOCKED_MONTH = null;
+
+  function isViewingCurrentMonth() {
+    return state.selectedMonth === getCurrentMonthKey();
+  }
+
+  function setSelectedMonth(newMonthKey) {
+    state.selectedMonth = newMonthKey;
+    INITIAL_BALANCE_UNLOCKED_MONTH = null;
+    saveState();
+    render();
+  }
+
+  function renderMonthWarningBanner() {
+    if (!dom.nonCurrentMonthBanner || !dom.nonCurrentMonthText) return;
+    if (isViewingCurrentMonth()) {
+      dom.nonCurrentMonthBanner.setAttribute('hidden', '');
+      return;
+    }
+
+    var selectedLabel = monthKeyToLabel(state.selectedMonth);
+    var currentLabel  = monthKeyToLabel(getCurrentMonthKey());
+
+    while (dom.nonCurrentMonthText.firstChild) {
+      dom.nonCurrentMonthText.removeChild(dom.nonCurrentMonthText.firstChild);
+    }
+    dom.nonCurrentMonthText.appendChild(document.createTextNode('Estás viendo '));
+    var selStrong = document.createElement('strong');
+    selStrong.textContent = selectedLabel;
+    dom.nonCurrentMonthText.appendChild(selStrong);
+    dom.nonCurrentMonthText.appendChild(document.createTextNode(' y actualmente estamos en '));
+    var curStrong = document.createElement('strong');
+    curStrong.textContent = currentLabel;
+    dom.nonCurrentMonthText.appendChild(curStrong);
+    dom.nonCurrentMonthText.appendChild(document.createTextNode('. Cualquier cambio requerirá confirmación previa.'));
+
+    dom.nonCurrentMonthBanner.removeAttribute('hidden');
+  }
+
+  /**
+   * Guardia obligatoria para meses distintos al mes actual.
+   * Si el usuario está en otro mes, abre un modal de advertencia y solo ejecuta
+   * `onAccept` si presiona "Aceptar y continuar". Si presiona "Cancelar", bloquea la acción.
+   */
+  function confirmNonCurrentMonth(actionDescription, onAccept, opts) {
+    if (isViewingCurrentMonth()) {
+      onAccept();
+      return;
+    }
+
+    var selectedLabel = monthKeyToLabel(state.selectedMonth);
+    var currentLabel  = monthKeyToLabel(getCurrentMonthKey());
+
+    var container = document.createElement('div');
+    container.className = 'month-guard';
+
+    var box = document.createElement('div');
+    box.className = 'month-guard__box';
+
+    var icon = document.createElement('span');
+    icon.className = 'month-guard__icon';
+    icon.setAttribute('aria-hidden', 'true');
+    icon.textContent = '⚠️';
+
+    var msg = document.createElement('p');
+    msg.className = 'month-guard__message';
+    msg.appendChild(document.createTextNode('Vas a '));
+
+    var actSpan = document.createElement('strong');
+    actSpan.textContent = actionDescription;
+    msg.appendChild(actSpan);
+
+    msg.appendChild(document.createTextNode(' en '));
+
+    var selSpan = document.createElement('span');
+    selSpan.className = 'month-guard__highlight';
+    selSpan.textContent = selectedLabel;
+    msg.appendChild(selSpan);
+
+    msg.appendChild(document.createTextNode(' y estamos en el mes de '));
+
+    var curSpan = document.createElement('span');
+    curSpan.className = 'month-guard__highlight';
+    curSpan.textContent = currentLabel;
+    msg.appendChild(curSpan);
+
+    msg.appendChild(document.createTextNode('.'));
+
+    box.appendChild(icon);
+    box.appendChild(msg);
+
+    var subtext = document.createElement('p');
+    subtext.className = 'month-guard__subtext';
+    subtext.textContent = 'Si deseas continuar en ' + selectedLabel + ', presiona Aceptar. De lo contrario, presiona Cancelar y no se realizará ninguna acción.';
+
+    var actions = document.createElement('div');
+    actions.className = 'form-actions';
+
+    var cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.className = 'btn btn--ghost';
+    cancelBtn.textContent = 'Cancelar';
+    cancelBtn.addEventListener('click', function () {
+      closeModal(false);
+    });
+
+    var acceptBtn = document.createElement('button');
+    acceptBtn.type = 'button';
+    acceptBtn.className = 'btn btn--warning';
+    acceptBtn.textContent = 'Aceptar y continuar';
+    acceptBtn.addEventListener('click', function () {
+      if (!(opts && opts.keepsModalOpen)) {
+        closeModal(true);
+      }
+      onAccept();
+    });
+
+    actions.appendChild(cancelBtn);
+    actions.appendChild(acceptBtn);
+
+    container.appendChild(box);
+    container.appendChild(subtext);
+    container.appendChild(actions);
+
+    openModal('Aviso: Mes distinto al actual', container);
+  }
+
   function render() {
     renderMonthNav();
+    renderMonthWarningBanner();
     renderBalance();
     renderIncome();
     renderExpenses();
@@ -2427,6 +2559,9 @@
 
   function updateInitialBalanceInput() {
     dom.initialBalanceInput.value = getInitialBalance(state.selectedMonth).toLocaleString('es-CL');
+    var mustLock = !isViewingCurrentMonth() && INITIAL_BALANCE_UNLOCKED_MONTH !== state.selectedMonth;
+    dom.initialBalanceInput.readOnly = mustLock;
+    dom.initialBalanceInput.classList.toggle('balance__input--locked', mustLock);
   }
 
   function renderIncome() {
@@ -2919,24 +3054,33 @@
     }
 
     var monthName = monthKeyToLabel(state.selectedMonth);
-    if (!confirm('¿Estás seguro de que deseas eliminar TODOS los gastos de ' + monthName + '?')) return;
 
-    authFetch('/api/transacciones/mes/' + state.selectedMonth + '/tipo/gasto', { method: 'DELETE' })
-      .then(function (res) {
-        if (!res.ok) throw new Error('Error ' + res.status);
-        return res.json();
-      })
-      .then(function () {
-        state.transactions = state.transactions.filter(function (tx) {
-          return !(tx.type === 'expense' && isSameMonth(tx, state.selectedMonth));
+    function executeClear() {
+      authFetch('/api/transacciones/mes/' + state.selectedMonth + '/tipo/gasto', { method: 'DELETE' })
+        .then(function (res) {
+          if (!res.ok) throw new Error('Error ' + res.status);
+          return res.json();
+        })
+        .then(function () {
+          state.transactions = state.transactions.filter(function (tx) {
+            return !(tx.type === 'expense' && isSameMonth(tx, state.selectedMonth));
+          });
+          render();
+          showToast('Todos los gastos de ' + monthName + ' fueron eliminados');
+        })
+        .catch(function (err) {
+          console.error('[API] Error al eliminar gastos:', err.message);
+          showToast('❌ Error al eliminar. Verifica que el backend esté activo.');
         });
-        render();
-        showToast('Todos los gastos de ' + monthName + ' fueron eliminados');
-      })
-      .catch(function (err) {
-        console.error('[API] Error al eliminar gastos:', err.message);
-        showToast('❌ Error al eliminar. Verifica que el backend esté activo.');
-      });
+    }
+
+    if (!isViewingCurrentMonth()) {
+      confirmNonCurrentMonth('eliminar todos los gastos', executeClear);
+      return;
+    }
+
+    if (!confirm('¿Estás seguro de que deseas eliminar TODOS los gastos de ' + monthName + '?')) return;
+    executeClear();
   }
 
   // ============================================================
@@ -3103,6 +3247,10 @@
 
   function openModal(title, bodyContent, options) {
     options = options || {};
+    if (MODAL_CLOSE_TIMER) {
+      clearTimeout(MODAL_CLOSE_TIMER);
+      MODAL_CLOSE_TIMER = null;
+    }
     MODAL_LOCKED = Boolean(options.locked);
     dom.modalTitle.textContent = title;
 
@@ -3133,7 +3281,9 @@
     MODAL_LOCKED = false;
     dom.modalOverlay.classList.remove('modal-overlay--open');
     document.body.style.overflow = '';
-    setTimeout(function () {
+    if (MODAL_CLOSE_TIMER) clearTimeout(MODAL_CLOSE_TIMER);
+    MODAL_CLOSE_TIMER = setTimeout(function () {
+      MODAL_CLOSE_TIMER = null;
       dom.modalOverlay.setAttribute('hidden', '');
       if (dom.modalContent) {
         dom.modalContent.classList.remove('modal--wide');
@@ -3168,8 +3318,26 @@
     if (EVENTS_INITIALIZED) return;
     EVENTS_INITIALIZED = true;
 
-    // Initial balance
+    // Volver al mes actual desde el banner de advertencia
+    if (dom.goCurrentMonthBtn) {
+      dom.goCurrentMonthBtn.addEventListener('click', function () {
+        setSelectedMonth(getCurrentMonthKey());
+      });
+    }
+
+    // Initial balance (protegido cuando se visualiza un mes distinto al actual)
     dom.initialBalanceInput.addEventListener('focus', function () {
+      if (!isViewingCurrentMonth() && INITIAL_BALANCE_UNLOCKED_MONTH !== state.selectedMonth) {
+        this.blur();
+        confirmNonCurrentMonth('editar el saldo inicial', function () {
+          INITIAL_BALANCE_UNLOCKED_MONTH = state.selectedMonth;
+          dom.initialBalanceInput.readOnly = false;
+          dom.initialBalanceInput.classList.remove('balance__input--locked');
+          dom.initialBalanceInput.focus();
+        });
+        return;
+      }
+
       var raw = this.value.replace(/\./g, '').replace(/,/g, '');
       if (!raw || Number(raw) === 0) {
         this.value = '';
@@ -3180,9 +3348,23 @@
     });
 
     dom.initialBalanceInput.addEventListener('blur', function () {
+      if (!isViewingCurrentMonth() && INITIAL_BALANCE_UNLOCKED_MONTH !== state.selectedMonth) {
+        updateInitialBalanceInput();
+        return;
+      }
+
       var raw = this.value.replace(/\./g, '').replace(/,/g, '');
       var val = validateAmount(raw);
       if (val === null) val = 0;
+
+      var prevVal = getInitialBalance(state.selectedMonth);
+      INITIAL_BALANCE_UNLOCKED_MONTH = null;
+
+      if (val === prevVal) {
+        updateInitialBalanceInput();
+        return;
+      }
+
       state.initialBalances[state.selectedMonth] = val;
       render();
       // Persistir en MongoDB
@@ -3198,6 +3380,10 @@
     });
 
     dom.initialBalanceInput.addEventListener('keydown', function (e) {
+      if (this.readOnly) {
+        e.preventDefault();
+        return;
+      }
       if (e.key === 'Enter') {
         e.preventDefault();
         this.blur();
@@ -3206,6 +3392,10 @@
 
     // Allow only numbers and basic keys in balance input
     dom.initialBalanceInput.addEventListener('keydown', function (e) {
+      if (this.readOnly) {
+        e.preventDefault();
+        return;
+      }
       if (e.key === 'Backspace' || e.key === 'Delete' || e.key === 'Tab' || e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'Home' || e.key === 'End') {
         return;
       }
@@ -3236,9 +3426,7 @@
       btnPY.addEventListener('click', function (e) {
         e.stopPropagation();
         var p = parseMonthKey(state.selectedMonth);
-        state.selectedMonth = (p.year - 1) + '-' + String(p.month + 1).padStart(2, '0');
-        saveState();
-        render();
+        setSelectedMonth((p.year - 1) + '-' + String(p.month + 1).padStart(2, '0'));
         buildMonthDropdown();
       });
 
@@ -3252,9 +3440,7 @@
       btnNY.addEventListener('click', function (e) {
         e.stopPropagation();
         var p = parseMonthKey(state.selectedMonth);
-        state.selectedMonth = (p.year + 1) + '-' + String(p.month + 1).padStart(2, '0');
-        saveState();
-        render();
+        setSelectedMonth((p.year + 1) + '-' + String(p.month + 1).padStart(2, '0'));
         buildMonthDropdown();
       });
 
@@ -3274,9 +3460,7 @@
         btn.title = name;
         btn.addEventListener('click', function (e) {
           e.stopPropagation();
-          state.selectedMonth = year + '-' + String(i + 1).padStart(2, '0');
-          saveState();
-          render();
+          setSelectedMonth(year + '-' + String(i + 1).padStart(2, '0'));
           dom.monthDropdown.setAttribute('hidden', '');
           dom.monthPickerBtn.setAttribute('aria-expanded', 'false');
         });
@@ -3301,17 +3485,13 @@
 
     if (dom.prevMonthBtn) {
       dom.prevMonthBtn.addEventListener('click', function () {
-        state.selectedMonth = addMonths(state.selectedMonth, -1);
-        saveState();
-        render();
+        setSelectedMonth(addMonths(state.selectedMonth, -1));
       });
     }
 
     if (dom.nextMonthBtn) {
       dom.nextMonthBtn.addEventListener('click', function () {
-        state.selectedMonth = addMonths(state.selectedMonth, 1);
-        saveState();
-        render();
+        setSelectedMonth(addMonths(state.selectedMonth, 1));
       });
     }
 
@@ -3323,18 +3503,34 @@
       }
     });
 
-    // Add transactions
-    dom.addIncome.addEventListener('click', function () { addTransaction('income'); });
-    dom.addExpense.addEventListener('click', function () { addTransaction('expense'); });
+    // Add transactions (con aviso previo obligatorio si no es el mes actual)
+    dom.addIncome.addEventListener('click', function () {
+      confirmNonCurrentMonth('agregar un ingreso', function () {
+        addTransaction('income');
+      }, { keepsModalOpen: true });
+    });
+    dom.addExpense.addEventListener('click', function () {
+      confirmNonCurrentMonth('agregar un gasto', function () {
+        addTransaction('expense');
+      }, { keepsModalOpen: true });
+    });
 
     // Clear all expenses button
     if (dom.clearAllExpenses) {
       dom.clearAllExpenses.addEventListener('click', clearAllMonthExpenses);
     }
 
-    // Manage categories
-    dom.manageIncomeCats.addEventListener('click', function () { manageCategories('income'); });
-    dom.manageExpenseCats.addEventListener('click', function () { manageCategories('expense'); });
+    // Manage categories (con aviso previo obligatorio si no es el mes actual)
+    dom.manageIncomeCats.addEventListener('click', function () {
+      confirmNonCurrentMonth('crear, editar o eliminar categorías de ingresos', function () {
+        manageCategories('income');
+      }, { keepsModalOpen: true });
+    });
+    dom.manageExpenseCats.addEventListener('click', function () {
+      confirmNonCurrentMonth('crear, editar o eliminar categorías de gastos', function () {
+        manageCategories('expense');
+      }, { keepsModalOpen: true });
+    });
 
     // Compare toggle
     dom.toggleCompare.addEventListener('click', function () {
@@ -3380,7 +3576,16 @@
     var item = btn.closest('.tx-item');
     if (!item) return;
     var id = item.getAttribute('data-id');
-    if (id && confirm('¿Eliminar este registro?')) {
+    if (!id) return;
+
+    if (!isViewingCurrentMonth()) {
+      confirmNonCurrentMonth('eliminar este registro', function () {
+        deleteTransaction(id);
+      });
+      return;
+    }
+
+    if (confirm('¿Eliminar este registro?')) {
       deleteTransaction(id);
     }
   }

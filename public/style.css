@@ -894,6 +894,10 @@ body::before {
   color: rgba(15, 23, 42, 0.35);
 }
 
+.balance__input--locked {
+  cursor: pointer;
+}
+
 .balance__amount {
   display: block;
   font-size: clamp(1.1rem, 3.5vw, 1.75rem);
@@ -2565,6 +2569,94 @@ body::before {
 }
 
 /* ============================================================
+   AVISO DE MES DISTINTO AL ACTUAL (BANNER & MODAL DE CONFIRMACIÓN)
+   ============================================================ */
+.month-warning-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  border-radius: 14px;
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.34);
+  color: #fde68a;
+}
+
+.month-warning-banner[hidden] {
+  display: none;
+}
+
+.month-warning-banner__content {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.month-warning-banner__icon {
+  font-size: 1.1rem;
+  flex-shrink: 0;
+  line-height: 1;
+}
+
+.month-warning-banner__text {
+  font-size: 0.84rem;
+  font-weight: 500;
+  color: #fef3c7;
+  line-height: 1.4;
+}
+
+.month-warning-banner__text strong {
+  color: #ffffff;
+  font-weight: 700;
+}
+
+.month-warning-banner__btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.month-guard {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.month-guard__box {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.34);
+}
+
+.month-guard__icon {
+  font-size: 1.45rem;
+  line-height: 1.1;
+  flex-shrink: 0;
+}
+
+.month-guard__message {
+  font-size: 0.92rem;
+  color: var(--text-light-primary);
+  line-height: 1.5;
+}
+
+.month-guard__highlight {
+  color: #fbbf24;
+  font-weight: 700;
+}
+
+.month-guard__subtext {
+  font-size: 0.82rem;
+  color: var(--text-light-muted);
+  line-height: 1.45;
+}
+
+/* ============================================================
    TOAST NOTIFICATIONS
    ============================================================ */
 .toast-container {
@@ -2731,6 +2823,15 @@ body::before {
 
   .profile-stats-grid {
     grid-template-columns: repeat(2, 1fr);
+  }
+
+  .month-warning-banner {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .month-warning-banner__btn {
+    width: 100%;
   }
 
   .balance {

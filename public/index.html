@@ -191,6 +191,15 @@
     </header>
 
     <div class="app__inner">
+      <!-- AVISO DE MES DISTINTO AL ACTUAL -->
+      <div class="month-warning-banner" id="nonCurrentMonthBanner" role="status" hidden>
+        <div class="month-warning-banner__content">
+          <span class="month-warning-banner__icon" aria-hidden="true">⚠️</span>
+          <p class="month-warning-banner__text" id="nonCurrentMonthText"></p>
+        </div>
+        <button class="btn btn--sm btn--warning month-warning-banner__btn" id="goCurrentMonthBtn" type="button">Volver al mes actual</button>
+      </div>
+
       <!-- BALANCE -->
       <section class="balance" aria-label="Resumen de saldo">
         <div class="balance__card balance__card--highlight">
