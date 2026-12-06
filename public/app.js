@@ -12,11 +12,8 @@
   var STORAGE_KEY = 'myMoneyData';
   var MONTHS = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
 
-  var DEFAULT_INCOME_CATS = ['Sueldo', 'Otros'];
-  var DEFAULT_EXPENSE_CATS = ['Servicios Básicos', 'Varios'];
-
   // Regex para validación de texto: letras, números, espacios y caracteres especiales del español
-  var VALID_TEXT_REGEX = /^[a-zA-Z0-9\s.,\-ñÑáéíóúÁÉÍÓÚ]+$/;
+  var VALID_TEXT_REGEX = /^[a-zA-Z0-9\s.,\-ñÑáéíóúÁÉÍÓÚüÜ]+$/;
   var VALID_NAME_REGEX = /^[a-zA-Z0-9\s.\-ñÑáéíóúÁÉÍÓÚüÜ]+$/;
 
   // URL base del backend Node.js
@@ -3715,10 +3712,12 @@
 
           authFetch('/api/categorias/' + catId, { method: 'DELETE' })
             .then(function (res) { if (!res.ok) throw new Error('Error ' + res.status); return res.json(); })
-            .then(function () {
+            .then(function (data) {
               var idx = categories.findIndex(function (c) { return c._id === catId; });
               if (idx !== -1) categories.splice(idx, 1);
-              var fallback = categories.length > 0 ? categories[0].nombre : 'Sin categoría';
+              var fallback = (data && data.categoriaFallback)
+                ? data.categoriaFallback
+                : (categories.length > 0 ? categories[0].nombre : 'Sin categoría');
               state.transactions.forEach(function (tx) {
                 if (tx.type === type && tx.category === catName) tx.category = fallback;
               });
@@ -4228,17 +4227,9 @@
           };
         });
 
-        // Categorías como objetos {_id, nombre}
+        // Categorías como objetos {_id, nombre} (sembradas atómicamente en backend si estaban vacías)
         state.incomeCategories  = categorias.filter(function (c) { return c.tipo === 'ingreso'; });
         state.expenseCategories = categorias.filter(function (c) { return c.tipo === 'gasto'; });
-
-        // Si no hay categorías en DB, insertar las por defecto
-        if (state.incomeCategories.length === 0) {
-          seedDefaultCategories('ingreso', DEFAULT_INCOME_CATS);
-        }
-        if (state.expenseCategories.length === 0) {
-          seedDefaultCategories('gasto', DEFAULT_EXPENSE_CATS);
-        }
 
         // Saldos iniciales por mes
         state.initialBalances = {};
@@ -4262,22 +4253,6 @@
           showApiError('No se pudo conectar con el servidor. ¿Está corriendo node index.js?');
         }
       });
-  }
-
-  /**
-   * Inserta categorías por defecto en MongoDB cuando la DB está vacía.
-   */
-  function seedDefaultCategories(tipo, nombres) {
-    var cats = tipo === 'ingreso' ? state.incomeCategories : state.expenseCategories;
-    nombres.forEach(function (nombre) {
-      authFetch('/api/categorias', {
-        method: 'POST',
-        body: JSON.stringify({ nombre: nombre, tipo: tipo })
-      })
-        .then(function (r) { if (!r.ok) throw new Error('Error'); return r.json(); })
-        .then(function (data) { cats.push(data.categoria); })
-        .catch(function (err) { console.warn('[API] Error al insertar categoría por defecto:', err.message); });
-    });
   }
 
   // ============================================================

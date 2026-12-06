@@ -167,11 +167,45 @@ app.use((req, res, next) => {
 });
 
 // Helpers de validación estricta de tipos
-const MES_REGEX = /^\d{4}-\d{2}$/;
+const MES_REGEX = /^\d{4}-(0[1-9]|1[0-2])$/;
 const TIPOS_VALIDOS = ['ingreso', 'gasto'];
+const VALID_TEXT_REGEX = /^[a-zA-Z0-9\s.,\-ñÑáéíóúÁÉÍÓÚüÜ]+$/;
+const MONTO_MAXIMO = 999999999999;
+const DEFAULT_CATEGORIES = {
+  ingreso: ['Sueldo', 'Otros'],
+  gasto: ['Servicios Básicos', 'Varios']
+};
 
 function esTextoNoVacio(val) {
   return typeof val === 'string' && val.trim().length > 0;
+}
+
+function esFechaValida(val) {
+  if (val === undefined) return true;
+  if (typeof val !== 'string' && typeof val !== 'number') return false;
+  const d = new Date(val);
+  return !Number.isNaN(d.getTime());
+}
+
+/**
+ * Siembra categorías por defecto de forma atómica (upsert) cuando un usuario
+ * no tiene ninguna categoría de ingresos o gastos, evitando duplicados por race condition.
+ */
+async function asegurarCategoriasPorDefecto(usuarioId) {
+  for (const tipo of TIPOS_VALIDOS) {
+    const count = await Categoria.countDocuments({ usuarioId, tipo });
+    if (count === 0) {
+      await Promise.all(
+        DEFAULT_CATEGORIES[tipo].map((nombre) =>
+          Categoria.updateOne(
+            { usuarioId, tipo, nombre },
+            { $setOnInsert: { usuarioId, tipo, nombre } },
+            { upsert: true }
+          )
+        )
+      );
+    }
+  }
 }
 
 function esObjectIdValido(id) {
@@ -257,6 +291,31 @@ mongoose.connect(process.env.MONGO_URI)
           console.log('👑 Rol Admin sincronizado desde variable de entorno');
         }
       }
+
+      // Deduplicación segura previa a los índices compuestos únicos (idempotente)
+      const dupCats = await Categoria.aggregate([
+        { $sort: { updatedAt: -1, _id: -1 } },
+        { $group: { _id: { u: '$usuarioId', t: '$tipo', n: '$nombre' }, ids: { $push: '$_id' }, count: { $sum: 1 } } },
+        { $match: { count: { $gt: 1 } } }
+      ]);
+      for (const grp of dupCats) {
+        await Categoria.deleteMany({ _id: mongoose.trusted({ $in: grp.ids.slice(1) }) });
+      }
+
+      const dupSaldos = await SaldoInicial.aggregate([
+        { $sort: { updatedAt: -1, _id: -1 } },
+        { $group: { _id: { u: '$usuarioId', m: '$mes' }, ids: { $push: '$_id' }, count: { $sum: 1 } } },
+        { $match: { count: { $gt: 1 } } }
+      ]);
+      for (const grp of dupSaldos) {
+        await SaldoInicial.deleteMany({ _id: mongoose.trusted({ $in: grp.ids.slice(1) }) });
+      }
+
+      await Promise.all([
+        Categoria.createIndexes(),
+        SaldoInicial.createIndexes(),
+        Transaccion.createIndexes()
+      ]);
     } catch (e) {
       console.warn('⚠️ Error en inicialización DB:', e.message);
     }
@@ -347,6 +406,7 @@ app.post('/api/auth/registro', registroLimiter, async (req, res) => {
       debeCambiarPassword: false
     });
     await usuario.save();
+    await asegurarCategoriasPorDefecto(usuario._id);
 
     const token = generarToken(usuario, { scope: 'full' });
     res.status(201).json({
@@ -1058,22 +1118,33 @@ app.post('/api/transacciones', auth, async (req, res) => {
     if (
       typeof tipo !== 'string' || !TIPOS_VALIDOS.includes(tipo) ||
       !esTextoNoVacio(categoria) ||
-      typeof monto !== 'number' || !Number.isFinite(monto) || monto < 0 ||
+      typeof monto !== 'number' || !Number.isFinite(monto) || monto <= 0 || monto > MONTO_MAXIMO ||
       (descripcion !== undefined && typeof descripcion !== 'string') ||
       typeof mes !== 'string' || !MES_REGEX.test(mes) ||
-      (fecha !== undefined && typeof fecha !== 'string' && typeof fecha !== 'number')
+      !esFechaValida(fecha)
     ) {
       return res.status(400).json({ error: 'Datos de transacción inválidos' });
+    }
+
+    const categoriaClean = categoria.trim();
+    const descripcionClean = descripcion ? descripcion.trim() : '';
+
+    if (categoriaClean.length > 60 || !VALID_TEXT_REGEX.test(categoriaClean)) {
+      return res.status(400).json({ error: 'La categoría contiene caracteres no permitidos o excede el límite.' });
+    }
+
+    if (descripcionClean.length > 200 || (descripcionClean && !VALID_TEXT_REGEX.test(descripcionClean))) {
+      return res.status(400).json({ error: 'La descripción contiene caracteres no permitidos o excede el límite.' });
     }
 
     const nueva = new Transaccion({
       usuarioId: req.usuarioId,
       tipo,
-      categoria: categoria.trim(),
+      categoria: categoriaClean,
       monto,
-      descripcion: descripcion ? descripcion.trim() : '',
+      descripcion: descripcionClean,
       mes,
-      fecha
+      fecha: fecha !== undefined ? new Date(fecha) : undefined
     });
     await nueva.save();
     res.status(201).json({ mensaje: 'Transacción guardada', transaccion: nueva });
@@ -1118,6 +1189,7 @@ app.delete('/api/transacciones/:id', auth, async (req, res) => {
 
 app.get('/api/categorias', auth, async (req, res) => {
   try {
+    await asegurarCategoriasPorDefecto(req.usuarioId);
     const categorias = await Categoria.find({ usuarioId: req.usuarioId }).sort({ tipo: 1, nombre: 1 });
     res.json(categorias);
   } catch (error) {
@@ -1131,10 +1203,21 @@ app.post('/api/categorias', auth, async (req, res) => {
     if (!esTextoNoVacio(nombre) || typeof tipo !== 'string' || !TIPOS_VALIDOS.includes(tipo)) {
       return res.status(400).json({ error: 'Nombre y tipo válido son obligatorios' });
     }
-    const nueva = new Categoria({ usuarioId: req.usuarioId, nombre: nombre.trim(), tipo });
+    const nombreClean = nombre.trim();
+    if (nombreClean.length > 60 || !VALID_TEXT_REGEX.test(nombreClean)) {
+      return res.status(400).json({ error: 'El nombre de la categoría contiene caracteres no permitidos.' });
+    }
+    const existe = await Categoria.findOne({ usuarioId: req.usuarioId, tipo, nombre: nombreClean });
+    if (existe) {
+      return res.status(400).json({ error: 'Esa categoría ya existe.' });
+    }
+    const nueva = new Categoria({ usuarioId: req.usuarioId, nombre: nombreClean, tipo });
     await nueva.save();
     res.status(201).json({ mensaje: 'Categoría agregada', categoria: nueva });
   } catch (error) {
+    if (error && error.code === 11000) {
+      return res.status(400).json({ error: 'Esa categoría ya existe.' });
+    }
     manejarErrorSolicitud(res, error, 'POST /api/categorias');
   }
 });
@@ -1148,14 +1231,40 @@ app.put('/api/categorias/:id', auth, async (req, res) => {
     if (!esTextoNoVacio(nombre)) {
       return res.status(400).json({ error: 'El nombre de la categoría debe ser un texto válido' });
     }
-    const updated = await Categoria.findOneAndUpdate(
-      { _id: req.params.id, usuarioId: req.usuarioId },
-      { $set: { nombre: nombre.trim() } },
-      { returnDocument: 'after', runValidators: true }
-    );
-    if (!updated) return res.status(404).json({ error: 'Categoría no encontrada' });
-    res.json({ mensaje: 'Categoría actualizada', categoria: updated });
+    const nombreClean = nombre.trim();
+    if (nombreClean.length > 60 || !VALID_TEXT_REGEX.test(nombreClean)) {
+      return res.status(400).json({ error: 'El nombre de la categoría contiene caracteres no permitidos.' });
+    }
+
+    const actual = await Categoria.findOne({ _id: req.params.id, usuarioId: req.usuarioId });
+    if (!actual) return res.status(404).json({ error: 'Categoría no encontrada' });
+
+    const nombreAnterior = actual.nombre;
+    if (nombreAnterior !== nombreClean) {
+      const duplicada = await Categoria.findOne({
+        usuarioId: req.usuarioId,
+        tipo: actual.tipo,
+        nombre: nombreClean,
+        _id: mongoose.trusted({ $ne: actual._id })
+      });
+      if (duplicada) {
+        return res.status(400).json({ error: 'Ya existe otra categoría con ese nombre.' });
+      }
+      actual.nombre = nombreClean;
+      await actual.save();
+
+      // Propagar el nuevo nombre a todas las transacciones existentes en MongoDB
+      await Transaccion.updateMany(
+        { usuarioId: req.usuarioId, tipo: actual.tipo, categoria: nombreAnterior },
+        { $set: { categoria: nombreClean } }
+      );
+    }
+
+    res.json({ mensaje: 'Categoría actualizada', categoria: actual });
   } catch (error) {
+    if (error && error.code === 11000) {
+      return res.status(400).json({ error: 'Ya existe otra categoría con ese nombre.' });
+    }
     manejarErrorSolicitud(res, error, 'PUT /api/categorias/:id');
   }
 });
@@ -1165,9 +1274,29 @@ app.delete('/api/categorias/:id', auth, async (req, res) => {
     if (!esObjectIdValido(req.params.id)) {
       return res.status(400).json({ error: 'ID de categoría inválido' });
     }
-    const result = await Categoria.findOneAndDelete({ _id: req.params.id, usuarioId: req.usuarioId });
-    if (!result) return res.status(404).json({ error: 'Categoría no encontrada' });
-    res.json({ mensaje: 'Categoría eliminada' });
+    const target = await Categoria.findOne({ _id: req.params.id, usuarioId: req.usuarioId });
+    if (!target) return res.status(404).json({ error: 'Categoría no encontrada' });
+
+    const restantes = await Categoria.find({
+      usuarioId: req.usuarioId,
+      tipo: target.tipo,
+      _id: mongoose.trusted({ $ne: target._id })
+    }).sort({ nombre: 1 });
+
+    if (restantes.length === 0) {
+      return res.status(400).json({ error: 'Debe existir al menos una categoría de este tipo.' });
+    }
+
+    const categoriaFallback = restantes[0].nombre;
+
+    // Reasignar en MongoDB todas las transacciones que usaban la categoría eliminada
+    await Transaccion.updateMany(
+      { usuarioId: req.usuarioId, tipo: target.tipo, categoria: target.nombre },
+      { $set: { categoria: categoriaFallback } }
+    );
+
+    await Categoria.deleteOne({ _id: target._id, usuarioId: req.usuarioId });
+    res.json({ mensaje: 'Categoría eliminada', categoriaFallback });
   } catch (error) {
     manejarErrorServidor(res, error, 'DELETE /api/categorias/:id');
   }
@@ -1189,11 +1318,11 @@ app.get('/api/saldos', auth, async (req, res) => {
 app.put('/api/saldos/:mes', auth, async (req, res) => {
   try {
     if (!MES_REGEX.test(req.params.mes)) {
-      return res.status(400).json({ error: 'El formato del mes debe ser YYYY-MM' });
+      return res.status(400).json({ error: 'El formato del mes debe ser YYYY-MM válido (01 a 12)' });
     }
     const { monto } = req.body || {};
-    if (typeof monto !== 'number' || !Number.isFinite(monto) || monto < 0) {
-      return res.status(400).json({ error: 'El monto debe ser un número válido mayor o igual a 0' });
+    if (typeof monto !== 'number' || !Number.isFinite(monto) || monto < 0 || monto > MONTO_MAXIMO) {
+      return res.status(400).json({ error: 'El monto debe ser un número válido entre 0 y el límite permitido' });
     }
     const saldo = await SaldoInicial.findOneAndUpdate(
       { mes: req.params.mes, usuarioId: req.usuarioId },

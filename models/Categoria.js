@@ -22,4 +22,7 @@ const categoriaSchema = new mongoose.Schema({
   timestamps: true
 });
 
+// Evitar categorías duplicadas por usuario y tipo
+categoriaSchema.index({ usuarioId: 1, tipo: 1, nombre: 1 }, { unique: true });
+
 module.exports = mongoose.model('Categoria', categoriaSchema);
