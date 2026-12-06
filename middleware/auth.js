@@ -60,6 +60,13 @@ async function auth(req, res, next) {
       });
     }
 
+    if (decoded.scope && decoded.scope !== 'full' && decoded.scope !== 'force_password_change') {
+      return res.status(401).json({
+        error: 'Token no autorizado para acceder a esta ruta.',
+        code: 'INVALID_SCOPE'
+      });
+    }
+
     const rutaActual = (req.baseUrl || '') + (req.path || '');
     const esCambioForzado = decoded.scope === 'force_password_change';
     if (esCambioForzado && !RUTAS_PERMITIDAS_CAMBIO_FORZADO.has(rutaActual)) {

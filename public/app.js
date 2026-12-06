@@ -491,10 +491,502 @@
         });
     });
 
+    // Recuperar contraseña (flujo en 3 pasos con código de 6 dígitos)
+    var forgotBtn = document.getElementById('forgotPasswordBtn');
+    if (forgotBtn) {
+      forgotBtn.addEventListener('click', function () {
+        hideAllPasswords(authScreen);
+        openPasswordRecoveryModal();
+      });
+    }
+
     // Logout
     logoutBtn.addEventListener('click', function () {
       if (confirm('¿Cerrar sesión?')) logout();
     });
+  }
+
+  // ============================================================
+  // RECUPERACIÓN DE CONTRASEÑA EN 3 PASOS (CORREO -> 6 DÍGITOS -> NUEVA CLAVE)
+  // ============================================================
+
+  var RECOVERY_RESEND_TIMER = null;
+
+  function clearRecoveryTimer() {
+    if (RECOVERY_RESEND_TIMER) {
+      clearInterval(RECOVERY_RESEND_TIMER);
+      RECOVERY_RESEND_TIMER = null;
+    }
+  }
+
+  function openPasswordRecoveryModal() {
+    var loginEmailInput = document.getElementById('loginEmail');
+    var recoveryEmail = loginEmailInput ? loginEmailInput.value.trim() : '';
+    var resetToken = '';
+
+    function buildStepIndicator(currentStep) {
+      var bar = document.createElement('div');
+      bar.className = 'recovery-steps';
+      [
+        { num: 1, text: '1. Correo' },
+        { num: 2, text: '2. Código' },
+        { num: 3, text: '3. Nueva clave' }
+      ].forEach(function (st) {
+        var pill = document.createElement('div');
+        pill.className = 'recovery-step';
+        if (currentStep > st.num) pill.classList.add('recovery-step--done');
+        else if (currentStep === st.num) pill.classList.add('recovery-step--active');
+        pill.textContent = st.text;
+        bar.appendChild(pill);
+      });
+      return bar;
+    }
+
+    // PASO 1: Ingresar correo completo
+    function renderStep1Email() {
+      clearRecoveryTimer();
+      var box = document.createElement('div');
+      box.appendChild(buildStepIndicator(1));
+
+      var heading = document.createElement('p');
+      heading.className = 'recovery-heading';
+      heading.textContent = 'Por favor escriba el correo completo y presione Recuperar contraseña';
+
+      var desc = document.createElement('p');
+      desc.className = 'recovery-desc';
+      desc.textContent = 'Te enviaremos un código de verificación de 6 dígitos a tu correo electrónico para confirmar tu identidad.';
+
+      var alertEl = document.createElement('div');
+      alertEl.className = 'profile-alert';
+      alertEl.setAttribute('hidden', '');
+
+      var form = document.createElement('form');
+
+      var grp = document.createElement('div');
+      grp.className = 'form-group';
+      var lbl = document.createElement('label');
+      lbl.className = 'form-label';
+      lbl.setAttribute('for', 'recEmailInput');
+      lbl.textContent = 'Correo electrónico';
+      var input = document.createElement('input');
+      input.className = 'form-input';
+      input.type = 'email';
+      input.id = 'recEmailInput';
+      input.placeholder = 'tu@email.com';
+      input.value = recoveryEmail;
+      input.maxLength = 254;
+      input.required = true;
+      input.autocomplete = 'email';
+      grp.appendChild(lbl);
+      grp.appendChild(input);
+
+      var actions = document.createElement('div');
+      actions.className = 'form-actions';
+      var cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'btn btn--ghost';
+      cancelBtn.textContent = 'Cancelar';
+      cancelBtn.addEventListener('click', function () { closeModal(false); });
+
+      var submitBtn = document.createElement('button');
+      submitBtn.type = 'submit';
+      submitBtn.className = 'btn btn--primary';
+      submitBtn.textContent = 'Recuperar contraseña';
+
+      actions.appendChild(cancelBtn);
+      actions.appendChild(submitBtn);
+      form.appendChild(grp);
+      form.appendChild(actions);
+
+      form.addEventListener('submit', function (e) {
+        e.preventDefault();
+        clearInlineAlert(alertEl);
+        var emailVal = input.value.trim().toLowerCase();
+        if (!emailVal || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(emailVal)) {
+          setInlineAlert(alertEl, 'error', 'Por favor ingresa un correo electrónico completo y válido.');
+          return;
+        }
+
+        submitBtn.disabled = true;
+        submitBtn.textContent = 'Enviando código...';
+
+        fetch(API_BASE + '/api/auth/recuperar-password/solicitar', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: emailVal })
+        })
+          .then(function (res) {
+            return res.json().catch(function () { return {}; }).then(function (d) { return { ok: res.ok, data: d }; });
+          })
+          .then(function (result) {
+            submitBtn.disabled = false;
+            submitBtn.textContent = 'Recuperar contraseña';
+            if (!result.ok) {
+              setInlineAlert(alertEl, 'error', result.data.error || 'No se pudo procesar la solicitud.');
+              return;
+            }
+            recoveryEmail = emailVal;
+            renderStep2Code(result.data.mensaje);
+          })
+          .catch(function () {
+            submitBtn.disabled = false;
+            submitBtn.textContent = 'Recuperar contraseña';
+            setInlineAlert(alertEl, 'error', 'No se pudo conectar con el servidor.');
+          });
+      });
+
+      box.appendChild(heading);
+      box.appendChild(desc);
+      box.appendChild(alertEl);
+      box.appendChild(form);
+
+      openModal('Recuperar Contraseña', box);
+      setTimeout(function () { input.focus(); }, 60);
+    }
+
+    // PASO 2: Ingresar los 6 dígitos enviados al correo
+    function renderStep2Code(infoMessage) {
+      clearRecoveryTimer();
+      var box = document.createElement('div');
+      box.appendChild(buildStepIndicator(2));
+
+      var heading = document.createElement('p');
+      heading.className = 'recovery-heading';
+      heading.textContent = 'Ingrese los 6 dígitos enviados a su correo';
+
+      var desc = document.createElement('p');
+      desc.className = 'recovery-desc';
+      desc.appendChild(document.createTextNode(infoMessage || 'Revisa tu bandeja de entrada (o spam) en '));
+      if (!infoMessage) {
+        var emStrong = document.createElement('strong');
+        emStrong.textContent = recoveryEmail;
+        desc.appendChild(emStrong);
+        desc.appendChild(document.createTextNode('.'));
+      } else {
+        desc.appendChild(document.createTextNode(' Correo indicado: '));
+        var emStrong2 = document.createElement('strong');
+        emStrong2.textContent = recoveryEmail;
+        desc.appendChild(emStrong2);
+        desc.appendChild(document.createTextNode('.'));
+      }
+
+      var alertEl = document.createElement('div');
+      alertEl.className = 'profile-alert';
+      alertEl.setAttribute('hidden', '');
+
+      var form = document.createElement('form');
+
+      var grp = document.createElement('div');
+      grp.className = 'form-group';
+      var lbl = document.createElement('label');
+      lbl.className = 'form-label';
+      lbl.setAttribute('for', 'recOtpInput');
+      lbl.textContent = 'Código de 6 dígitos';
+      var otpInput = document.createElement('input');
+      otpInput.className = 'form-input recovery-otp-input';
+      otpInput.type = 'text';
+      otpInput.id = 'recOtpInput';
+      otpInput.inputMode = 'numeric';
+      otpInput.autocomplete = 'one-time-code';
+      otpInput.placeholder = '000000';
+      otpInput.maxLength = 6;
+      otpInput.required = true;
+      otpInput.addEventListener('input', function () {
+        this.value = this.value.replace(/\D/g, '').slice(0, 6);
+      });
+      grp.appendChild(lbl);
+      grp.appendChild(otpInput);
+
+      var resendRow = document.createElement('div');
+      resendRow.className = 'recovery-resend-row';
+      var resendHint = document.createElement('span');
+      resendHint.textContent = '¿No llegó el correo?';
+      var resendBtn = document.createElement('button');
+      resendBtn.type = 'button';
+      resendBtn.className = 'recovery-link-btn';
+      resendRow.appendChild(resendHint);
+      resendRow.appendChild(resendBtn);
+
+      var secondsLeft = 60;
+      function updateResendState() {
+        if (secondsLeft > 0) {
+          resendBtn.disabled = true;
+          resendBtn.textContent = 'Reenviar código (' + secondsLeft + 's)';
+        } else {
+          resendBtn.disabled = false;
+          resendBtn.textContent = 'Reenviar código';
+          clearRecoveryTimer();
+        }
+      }
+      updateResendState();
+      RECOVERY_RESEND_TIMER = setInterval(function () {
+        secondsLeft -= 1;
+        updateResendState();
+      }, 1000);
+
+      resendBtn.addEventListener('click', function () {
+        if (resendBtn.disabled) return;
+        clearInlineAlert(alertEl);
+        resendBtn.disabled = true;
+        resendBtn.textContent = 'Reenviando...';
+
+        fetch(API_BASE + '/api/auth/recuperar-password/solicitar', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: recoveryEmail })
+        })
+          .then(function (res) {
+            return res.json().catch(function () { return {}; }).then(function (d) { return { ok: res.ok, data: d }; });
+          })
+          .then(function (result) {
+            if (!result.ok) {
+              setInlineAlert(alertEl, 'error', result.data.error || 'No se pudo reenviar el código.');
+              resendBtn.disabled = false;
+              resendBtn.textContent = 'Reenviar código';
+              return;
+            }
+            setInlineAlert(alertEl, 'success', 'Si la cuenta existe, enviamos un nuevo código de 6 dígitos.');
+            secondsLeft = 60;
+            updateResendState();
+            clearRecoveryTimer();
+            RECOVERY_RESEND_TIMER = setInterval(function () {
+              secondsLeft -= 1;
+              updateResendState();
+            }, 1000);
+          })
+          .catch(function () {
+            setInlineAlert(alertEl, 'error', 'No se pudo conectar con el servidor.');
+            resendBtn.disabled = false;
+            resendBtn.textContent = 'Reenviar código';
+          });
+      });
+
+      var actions = document.createElement('div');
+      actions.className = 'form-actions';
+      var backBtn = document.createElement('button');
+      backBtn.type = 'button';
+      backBtn.className = 'btn btn--ghost';
+      backBtn.textContent = 'Cambiar correo';
+      backBtn.addEventListener('click', renderStep1Email);
+
+      var verifyBtn = document.createElement('button');
+      verifyBtn.type = 'submit';
+      verifyBtn.className = 'btn btn--primary';
+      verifyBtn.textContent = 'Verificar código';
+
+      actions.appendChild(backBtn);
+      actions.appendChild(verifyBtn);
+      form.appendChild(grp);
+      form.appendChild(resendRow);
+      form.appendChild(actions);
+
+      form.addEventListener('submit', function (e) {
+        e.preventDefault();
+        clearInlineAlert(alertEl);
+        var codeVal = otpInput.value.replace(/\D/g, '');
+        if (codeVal.length !== 6) {
+          setInlineAlert(alertEl, 'error', 'Debes ingresar los 6 dígitos numéricos enviados a tu correo.');
+          otpInput.focus();
+          return;
+        }
+
+        verifyBtn.disabled = true;
+        verifyBtn.textContent = 'Verificando...';
+
+        fetch(API_BASE + '/api/auth/recuperar-password/verificar', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: recoveryEmail, codigo: codeVal })
+        })
+          .then(function (res) {
+            return res.json().catch(function () { return {}; }).then(function (d) { return { ok: res.ok, data: d }; });
+          })
+          .then(function (result) {
+            verifyBtn.disabled = false;
+            verifyBtn.textContent = 'Verificar código';
+            if (!result.ok || !result.data.resetToken) {
+              setInlineAlert(alertEl, 'error', result.data.error || 'Código inválido o expirado.');
+              otpInput.select();
+              return;
+            }
+            resetToken = result.data.resetToken;
+            renderStep3NewPassword();
+          })
+          .catch(function () {
+            verifyBtn.disabled = false;
+            verifyBtn.textContent = 'Verificar código';
+            setInlineAlert(alertEl, 'error', 'No se pudo conectar con el servidor.');
+          });
+      });
+
+      box.appendChild(heading);
+      box.appendChild(desc);
+      box.appendChild(alertEl);
+      box.appendChild(form);
+
+      openModal('Verificar Código', box);
+      setTimeout(function () { otpInput.focus(); }, 60);
+    }
+
+    // PASO 3: Ingresar la nueva contraseña
+    function renderStep3NewPassword() {
+      clearRecoveryTimer();
+      var box = document.createElement('div');
+      box.appendChild(buildStepIndicator(3));
+
+      var heading = document.createElement('p');
+      heading.className = 'recovery-heading';
+      heading.textContent = 'Ingrese su nueva contraseña';
+
+      var desc = document.createElement('p');
+      desc.className = 'recovery-desc';
+      desc.textContent = 'Código aprobado. Crea una nueva contraseña segura de al menos 8 caracteres.';
+
+      var alertEl = document.createElement('div');
+      alertEl.className = 'profile-alert';
+      alertEl.setAttribute('hidden', '');
+
+      var form = document.createElement('form');
+
+      var fNew = createPasswordFieldNode({
+        id: 'recNewPass',
+        placeholder: 'Mínimo 8 caracteres',
+        autocomplete: 'new-password',
+        minLength: 8
+      });
+      var fConf = createPasswordFieldNode({
+        id: 'recConfPass',
+        placeholder: 'Repite tu nueva contraseña',
+        autocomplete: 'new-password',
+        minLength: 8
+      });
+
+      function addGrp(lblText, field) {
+        var g = document.createElement('div');
+        g.className = 'form-group';
+        var l = document.createElement('label');
+        l.className = 'form-label';
+        l.setAttribute('for', field.input.id);
+        l.textContent = lblText;
+        g.appendChild(l);
+        g.appendChild(field.wrap);
+        form.appendChild(g);
+      }
+
+      addGrp('Nueva contraseña', fNew);
+      addGrp('Confirmar nueva contraseña', fConf);
+
+      var actions = document.createElement('div');
+      actions.className = 'form-actions';
+      var cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'btn btn--ghost';
+      cancelBtn.textContent = 'Cancelar';
+      cancelBtn.addEventListener('click', function () { closeModal(false); });
+
+      var saveBtn = document.createElement('button');
+      saveBtn.type = 'submit';
+      saveBtn.className = 'btn btn--primary';
+      saveBtn.textContent = 'Cambiar contraseña';
+
+      actions.appendChild(cancelBtn);
+      actions.appendChild(saveBtn);
+      form.appendChild(actions);
+
+      form.addEventListener('submit', function (e) {
+        e.preventDefault();
+        hideAllPasswords(form);
+        clearInlineAlert(alertEl);
+
+        var p1 = fNew.input.value;
+        var p2 = fConf.input.value;
+
+        if (p1.length < 8 || p1.length > 72) {
+          setInlineAlert(alertEl, 'error', 'La nueva contraseña debe tener entre 8 y 72 caracteres.');
+          return;
+        }
+        if (p1 !== p2) {
+          setInlineAlert(alertEl, 'error', 'Las contraseñas no coinciden.');
+          return;
+        }
+
+        saveBtn.disabled = true;
+        saveBtn.textContent = 'Guardando...';
+
+        fetch(API_BASE + '/api/auth/recuperar-password/restablecer', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ resetToken: resetToken, nuevaPassword: p1 })
+        })
+          .then(function (res) {
+            return res.json().catch(function () { return {}; }).then(function (d) { return { ok: res.ok, data: d }; });
+          })
+          .then(function (result) {
+            saveBtn.disabled = false;
+            saveBtn.textContent = 'Cambiar contraseña';
+            if (!result.ok) {
+              setInlineAlert(alertEl, 'error', result.data.error || 'No se pudo restablecer la contraseña.');
+              return;
+            }
+            renderStepSuccess(result.data.mensaje);
+          })
+          .catch(function () {
+            saveBtn.disabled = false;
+            saveBtn.textContent = 'Cambiar contraseña';
+            setInlineAlert(alertEl, 'error', 'No se pudo conectar con el servidor.');
+          });
+      });
+
+      box.appendChild(heading);
+      box.appendChild(desc);
+      box.appendChild(alertEl);
+      box.appendChild(form);
+
+      openModal('Nueva Contraseña', box);
+      bindPasswordHoldReveal(box);
+      setTimeout(function () { fNew.input.focus(); }, 60);
+    }
+
+    // PANTALLA FINAL: Confirmación de éxito
+    function renderStepSuccess(successMsg) {
+      clearRecoveryTimer();
+      var box = document.createElement('div');
+      box.className = 'recovery-success';
+
+      var icon = document.createElement('div');
+      icon.className = 'recovery-success__icon';
+      icon.setAttribute('aria-hidden', 'true');
+      icon.textContent = '✓';
+
+      var msg = document.createElement('p');
+      msg.className = 'recovery-success__msg';
+      msg.textContent = successMsg || 'Contraseña cambiada con éxito, vuelva a iniciar sesión.';
+
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn btn--primary btn--full';
+      btn.textContent = 'Volver a Iniciar Sesión';
+      btn.addEventListener('click', function () {
+        closeModal(true);
+        var tabLogin = document.getElementById('tabLogin');
+        if (tabLogin) tabLogin.click();
+        var lEmail = document.getElementById('loginEmail');
+        var lPass  = document.getElementById('loginPassword');
+        var lErr   = document.getElementById('loginError');
+        if (lEmail && recoveryEmail) lEmail.value = recoveryEmail;
+        if (lPass) lPass.value = '';
+        if (lErr) lErr.setAttribute('hidden', '');
+        if (lPass) setTimeout(function () { lPass.focus(); }, 100);
+      });
+
+      box.appendChild(icon);
+      box.appendChild(msg);
+      box.appendChild(btn);
+
+      openModal('Contraseña Actualizada', box);
+    }
+
+    renderStep1Email();
   }
 
   var CURRENT_USER = {
@@ -3275,8 +3767,33 @@
     document.body.style.overflow = 'hidden';
   }
 
+  var MODAL_EVENTS_BOUND = false;
+
+  function initModalBase() {
+    dom.modalOverlay   = document.getElementById('modalOverlay');
+    dom.modalContent   = document.getElementById('modalContent');
+    dom.modalTitle     = document.getElementById('modalTitle');
+    dom.modalBody      = document.getElementById('modalBody');
+    dom.modalClose     = document.getElementById('modalClose');
+    dom.toastContainer = document.getElementById('toastContainer');
+
+    if (MODAL_EVENTS_BOUND || !dom.modalOverlay) return;
+    MODAL_EVENTS_BOUND = true;
+
+    dom.modalClose.addEventListener('click', function () { closeModal(false); });
+    dom.modalOverlay.addEventListener('click', function (e) {
+      if (e.target === dom.modalOverlay) closeModal(false);
+    });
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && dom.modalOverlay.classList.contains('modal-overlay--open')) {
+        closeModal(false);
+      }
+    });
+  }
+
   function closeModal(force) {
     if (MODAL_LOCKED && !force) return;
+    clearRecoveryTimer();
     hideAllPasswords(dom.modalBody);
     MODAL_LOCKED = false;
     dom.modalOverlay.classList.remove('modal-overlay--open');
@@ -3554,17 +4071,6 @@
       render();
     });
 
-    // Modal close
-    dom.modalClose.addEventListener('click', function () { closeModal(false); });
-    dom.modalOverlay.addEventListener('click', function (e) {
-      if (e.target === dom.modalOverlay) closeModal(false);
-    });
-    document.addEventListener('keydown', function (e) {
-      if (e.key === 'Escape' && dom.modalOverlay.classList.contains('modal-overlay--open')) {
-        closeModal(false);
-      }
-    });
-
     // Event delegation for delete transaction buttons
     dom.incomeList.addEventListener('click', handleDeleteClick);
     dom.expenseList.addEventListener('click', handleDeleteClick);
@@ -3779,6 +4285,7 @@
   // ============================================================
 
   function init() {
+    initModalBase();
     setupAuth();
     // Intentar restaurar sesión existente
     if (!tryRestoreSession()) {

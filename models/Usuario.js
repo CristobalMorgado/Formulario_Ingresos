@@ -52,12 +52,33 @@ const usuarioSchema = new mongoose.Schema({
     type: String,
     default: '',
     maxlength: [FOTO_PERFIL_MAX_CHARS, 'La foto de perfil excede el tamaño permitido']
+  },
+  resetCodeHash: {
+    type: String,
+    default: null
+  },
+  resetCodeExpires: {
+    type: Date,
+    default: null
+  },
+  resetCodeAttempts: {
+    type: Number,
+    default: 0,
+    min: 0
+  },
+  ultimaRecuperacionAt: {
+    type: Date,
+    default: null
   }
 }, {
   timestamps: true,
   toJSON: {
     transform: function (_doc, ret) {
       delete ret.password;
+      delete ret.resetCodeHash;
+      delete ret.resetCodeExpires;
+      delete ret.resetCodeAttempts;
+      delete ret.ultimaRecuperacionAt;
       delete ret.__v;
       return ret;
     }
@@ -65,6 +86,10 @@ const usuarioSchema = new mongoose.Schema({
   toObject: {
     transform: function (_doc, ret) {
       delete ret.password;
+      delete ret.resetCodeHash;
+      delete ret.resetCodeExpires;
+      delete ret.resetCodeAttempts;
+      delete ret.ultimaRecuperacionAt;
       delete ret.__v;
       return ret;
     }

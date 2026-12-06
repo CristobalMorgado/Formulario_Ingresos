@@ -306,6 +306,26 @@ body::before {
   display: none;
 }
 
+.auth-forgot-btn {
+  align-self: center;
+  background: transparent;
+  border: none;
+  color: var(--text-light-secondary);
+  font-family: var(--font-family);
+  font-size: 0.82rem;
+  font-weight: 500;
+  cursor: pointer;
+  padding: 4px 8px;
+  border-radius: 8px;
+  transition: color var(--transition), background var(--transition);
+}
+
+.auth-forgot-btn:hover {
+  color: var(--fuchsia-400);
+  background: rgba(255, 255, 255, 0.05);
+  text-decoration: underline;
+}
+
 /* ============================================================
    APP CONTAINER & HEADER
    ============================================================ */
@@ -1749,7 +1769,7 @@ body::before {
   display: flex;
   align-items: center;
   justify-content: center;
-  z-index: 1000;
+  z-index: 9000;
   padding: 16px;
   opacity: 0;
   visibility: hidden;
@@ -2657,6 +2677,130 @@ body::before {
 }
 
 /* ============================================================
+   RECUPERACIÓN DE CONTRASEÑA (FLUJO 3 PASOS CON CÓDIGO OTP)
+   ============================================================ */
+.recovery-steps {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  margin-bottom: 18px;
+}
+
+.recovery-step {
+  padding: 7px 8px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--border-glass);
+  color: var(--text-light-muted);
+  font-size: 0.74rem;
+  font-weight: 600;
+  text-align: center;
+}
+
+.recovery-step--active {
+  background: linear-gradient(135deg, var(--fuchsia-600), var(--cyan-600));
+  background-origin: border-box;
+  border: none;
+  color: var(--text-on-gradient);
+}
+
+.recovery-step--done {
+  background: rgba(16, 185, 129, 0.16);
+  border-color: rgba(16, 185, 129, 0.36);
+  color: var(--color-income-light);
+}
+
+.recovery-heading {
+  font-size: 0.94rem;
+  font-weight: 600;
+  color: var(--text-light-primary);
+  line-height: 1.45;
+  margin-bottom: 8px;
+}
+
+.recovery-desc {
+  font-size: 0.82rem;
+  color: var(--text-light-muted);
+  line-height: 1.45;
+  margin-bottom: 16px;
+}
+
+.recovery-desc strong {
+  color: var(--text-light-primary);
+}
+
+.modal .recovery-otp-input {
+  text-align: center;
+  font-size: 1.55rem;
+  font-weight: 800;
+  letter-spacing: 0.45em;
+  padding: 12px 14px 12px 22px;
+  font-variant-numeric: tabular-nums;
+}
+
+.recovery-resend-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 10px;
+  font-size: 0.78rem;
+  color: var(--text-light-muted);
+}
+
+.recovery-link-btn {
+  background: transparent;
+  border: none;
+  color: var(--cyan-400);
+  font-family: var(--font-family);
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 2px 4px;
+  transition: color var(--transition), opacity var(--transition);
+}
+
+.recovery-link-btn:hover:not(:disabled) {
+  color: var(--fuchsia-400);
+  text-decoration: underline;
+}
+
+.recovery-link-btn:disabled {
+  color: var(--text-light-muted);
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+.recovery-success {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 14px;
+  padding: 12px 6px 4px;
+}
+
+.recovery-success__icon {
+  width: 58px;
+  height: 58px;
+  border-radius: 50%;
+  background: rgba(16, 185, 129, 0.16);
+  border: 2px solid rgba(16, 185, 129, 0.45);
+  color: var(--color-income-light);
+  font-size: 1.8rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.recovery-success__msg {
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--text-light-primary);
+  line-height: 1.45;
+}
+
+/* ============================================================
    TOAST NOTIFICATIONS
    ============================================================ */
 .toast-container {
@@ -2664,7 +2808,7 @@ body::before {
   bottom: 24px;
   left: 50%;
   transform: translateX(-50%);
-  z-index: 2000;
+  z-index: 9500;
   display: flex;
   flex-direction: column;
   gap: 8px;

@@ -10,6 +10,7 @@ const mongoose  = require('mongoose');
 const cors      = require('cors');
 const helmet    = require('helmet');
 const path      = require('path');
+const crypto    = require('crypto');
 const jwt       = require('jsonwebtoken');
 const bcrypt    = require('bcryptjs');
 const rateLimit = require('express-rate-limit');
@@ -21,6 +22,7 @@ const SaldoInicial = require('./models/SaldoInicial');
 const Usuario      = require('./models/Usuario');
 const { NOMBRE_REGEX, EMAIL_REGEX, FOTO_PERFIL_REGEX, FOTO_PERFIL_MAX_CHARS } = require('./models/Usuario');
 const { auth, JWT_SECRET } = require('./middleware/auth');
+const { enviarCodigoRecuperacion } = require('./utils/mailer');
 
 // Hash dummy de costo 12 para igualar tiempos de respuesta cuando el correo no existe en login
 const DUMMY_PASSWORD_HASH = bcrypt.hashSync('__billetera_timing_guard__', 12);
@@ -117,6 +119,22 @@ const passwordChangeLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
   message: { error: 'Demasiados intentos de cambio de contraseña. Intenta nuevamente en 15 minutos.' }
+});
+
+const recoveryRequestLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 minutos
+  limit: 5,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Demasiadas solicitudes de recuperación. Espera 15 minutos e intenta nuevamente.' }
+});
+
+const recoveryVerifyLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 minutos
+  limit: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Demasiados intentos de verificación. Espera 15 minutos e intenta nuevamente.' }
 });
 
 app.use('/api', apiLimiter);
@@ -535,6 +553,213 @@ app.post('/api/auth/cerrar-otras-sesiones', auth, passwordChangeLimiter, async (
     });
   } catch (error) {
     manejarErrorServidor(res, error, 'POST /api/auth/cerrar-otras-sesiones');
+  }
+});
+
+// ============================================================
+// RECUPERACIÓN DE CONTRASEÑA EN 3 PASOS (Código OTP de 6 dígitos vía Brevo)
+// ============================================================
+
+const CODIGO_OTP_REGEX  = /^\d{6}$/;
+const RESET_CODE_TTL_MS = 15 * 60 * 1000; // 15 minutos
+const RESET_COOLDOWN_MS = 60 * 1000;      // 60 segundos entre envíos por correo
+const RESET_MAX_ATTEMPTS = 5;
+
+const MENSAJE_SOLICITUD_NEUTRO =
+  'Si el correo está registrado y activo, te enviamos un código de 6 dígitos. Revisa tu bandeja de entrada o carpeta de spam.';
+
+// Paso 1: POST /api/auth/recuperar-password/solicitar — envía código OTP de 6 dígitos por correo
+app.post('/api/auth/recuperar-password/solicitar', recoveryRequestLimiter, async (req, res) => {
+  try {
+    const { email } = req.body || {};
+    if (typeof email !== 'string') {
+      return res.status(400).json({ error: 'Ingresa un correo electrónico válido.' });
+    }
+
+    const emailClean = email.toLowerCase().trim();
+    if (!emailClean || emailClean.length > 254 || !EMAIL_REGEX.test(emailClean)) {
+      return res.status(400).json({ error: 'Por favor escribe un correo electrónico completo y válido.' });
+    }
+
+    const usuario = await Usuario.findOne({ email: emailClean });
+
+    // Respuesta neutra para cuentas inexistentes o desactivadas (evita enumeración de usuarios)
+    if (!usuario || usuario.activo === false) {
+      await bcrypt.compare('000000', DUMMY_PASSWORD_HASH);
+      return res.json({ mensaje: MENSAJE_SOLICITUD_NEUTRO });
+    }
+
+    // Respetar cooldown de 60 segundos por correo para evitar spam
+    if (usuario.ultimaRecuperacionAt && (Date.now() - usuario.ultimaRecuperacionAt.getTime()) < RESET_COOLDOWN_MS) {
+      return res.json({ mensaje: MENSAJE_SOLICITUD_NEUTRO });
+    }
+
+    const codigo = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
+    const codigoHash = await bcrypt.hash(codigo, 10);
+
+    usuario.resetCodeHash = codigoHash;
+    usuario.resetCodeExpires = new Date(Date.now() + RESET_CODE_TTL_MS);
+    usuario.resetCodeAttempts = 0;
+    usuario.ultimaRecuperacionAt = new Date();
+    await usuario.save({ validateModifiedOnly: true });
+
+    try {
+      await enviarCodigoRecuperacion({
+        toEmail: usuario.email,
+        toName: usuario.nombre,
+        codigo
+      });
+    } catch (mailErr) {
+      console.error('[Mailer Error]', mailErr.message);
+      usuario.resetCodeHash = null;
+      usuario.resetCodeExpires = null;
+      usuario.ultimaRecuperacionAt = null;
+      await usuario.save({ validateModifiedOnly: true });
+      return res.status(503).json({
+        error: 'No se pudo enviar el correo en este momento. Intenta nuevamente más tarde.'
+      });
+    }
+
+    return res.json({ mensaje: MENSAJE_SOLICITUD_NEUTRO });
+  } catch (error) {
+    return manejarErrorServidor(res, error, 'POST /api/auth/recuperar-password/solicitar');
+  }
+});
+
+// Paso 2: POST /api/auth/recuperar-password/verificar — valida los 6 dígitos y entrega resetToken de un solo uso
+app.post('/api/auth/recuperar-password/verificar', recoveryVerifyLimiter, async (req, res) => {
+  try {
+    const { email, codigo } = req.body || {};
+    if (typeof email !== 'string' || typeof codigo !== 'string') {
+      return res.status(400).json({ error: 'Formato de datos inválido.' });
+    }
+
+    const emailClean  = email.toLowerCase().trim();
+    const codigoClean = codigo.trim();
+
+    if (!emailClean || emailClean.length > 254 || !EMAIL_REGEX.test(emailClean)) {
+      return res.status(400).json({ error: 'Correo electrónico inválido.' });
+    }
+
+    if (!CODIGO_OTP_REGEX.test(codigoClean)) {
+      return res.status(400).json({ error: 'El código debe contener exactamente 6 dígitos numéricos.' });
+    }
+
+    const usuario = await Usuario.findOne({ email: emailClean });
+
+    const sinCodigoValido =
+      !usuario ||
+      usuario.activo === false ||
+      !usuario.resetCodeHash ||
+      !usuario.resetCodeExpires ||
+      usuario.resetCodeExpires.getTime() <= Date.now() ||
+      (usuario.resetCodeAttempts || 0) >= RESET_MAX_ATTEMPTS;
+
+    if (sinCodigoValido) {
+      await bcrypt.compare(codigoClean, DUMMY_PASSWORD_HASH);
+      return res.status(400).json({
+        error: 'Código inválido o expirado. Verifica los 6 dígitos o solicita uno nuevo.'
+      });
+    }
+
+    const coincide = await bcrypt.compare(codigoClean, usuario.resetCodeHash);
+    if (!coincide) {
+      usuario.resetCodeAttempts = (usuario.resetCodeAttempts || 0) + 1;
+      const agotado = usuario.resetCodeAttempts >= RESET_MAX_ATTEMPTS;
+      if (agotado) {
+        usuario.resetCodeHash = null;
+        usuario.resetCodeExpires = null;
+      }
+      await usuario.save({ validateModifiedOnly: true });
+      return res.status(400).json({
+        error: agotado
+          ? 'Superaste el máximo de intentos. Solicita un nuevo código de verificación.'
+          : 'Código incorrecto. Verifica los 6 dígitos enviados a tu correo.'
+      });
+    }
+
+    // Código validado: invalidarlo de inmediato (un solo uso) y emitir token temporal exclusivo de restablecimiento
+    usuario.resetCodeHash = null;
+    usuario.resetCodeExpires = null;
+    usuario.resetCodeAttempts = 0;
+    await usuario.save({ validateModifiedOnly: true });
+
+    const tv = typeof usuario.tokenVersion === 'number' ? usuario.tokenVersion : 0;
+    const resetToken = jwt.sign(
+      {
+        id: usuario._id.toString(),
+        tv,
+        scope: 'password_reset_verified',
+        purpose: 'password_reset'
+      },
+      JWT_SECRET,
+      { expiresIn: '10m' }
+    );
+
+    return res.json({
+      mensaje: 'Código verificado correctamente.',
+      resetToken
+    });
+  } catch (error) {
+    return manejarErrorServidor(res, error, 'POST /api/auth/recuperar-password/verificar');
+  }
+});
+
+// Paso 3: POST /api/auth/recuperar-password/restablecer — guarda la nueva contraseña e invalida sesiones previas
+app.post('/api/auth/recuperar-password/restablecer', recoveryVerifyLimiter, async (req, res) => {
+  try {
+    const { resetToken, nuevaPassword } = req.body || {};
+    if (typeof resetToken !== 'string' || !resetToken.trim()) {
+      return res.status(400).json({ error: 'Token de recuperación faltante o inválido.' });
+    }
+
+    const errorPassword = validarPasswordPolitica(nuevaPassword);
+    if (errorPassword) {
+      return res.status(400).json({ error: errorPassword });
+    }
+
+    let decoded;
+    try {
+      decoded = jwt.verify(resetToken, JWT_SECRET);
+    } catch (err) {
+      return res.status(401).json({
+        error: 'El tiempo para cambiar la contraseña expiró. Solicita un nuevo código.'
+      });
+    }
+
+    if (
+      !decoded ||
+      decoded.scope !== 'password_reset_verified' ||
+      decoded.purpose !== 'password_reset' ||
+      typeof decoded.id !== 'string' ||
+      !esObjectIdValido(decoded.id)
+    ) {
+      return res.status(401).json({ error: 'Token de recuperación inválido.' });
+    }
+
+    const usuario = await Usuario.findById(decoded.id);
+    if (!usuario || usuario.activo === false) {
+      return res.status(401).json({ error: 'La cuenta no está disponible para restablecer la contraseña.' });
+    }
+
+    const usuarioTv = typeof usuario.tokenVersion === 'number' ? usuario.tokenVersion : 0;
+    if (typeof decoded.tv !== 'number' || decoded.tv !== usuarioTv) {
+      return res.status(401).json({ error: 'Este enlace de recuperación ya fue utilizado. Inicia sesión o solicita uno nuevo.' });
+    }
+
+    usuario.password = nuevaPassword;
+    usuario.debeCambiarPassword = false;
+    usuario.resetCodeHash = null;
+    usuario.resetCodeExpires = null;
+    usuario.resetCodeAttempts = 0;
+    usuario.tokenVersion = usuarioTv + 1;
+    await usuario.save({ validateModifiedOnly: true });
+
+    return res.json({
+      mensaje: 'Contraseña cambiada con éxito, vuelva a iniciar sesión.'
+    });
+  } catch (error) {
+    return manejarErrorSolicitud(res, error, 'POST /api/auth/recuperar-password/restablecer');
   }
 });
 
