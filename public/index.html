@@ -42,10 +42,37 @@
         </div>
         <div class="form-group">
           <label class="form-label" for="loginPassword">Contraseña</label>
-          <input class="form-input" type="password" id="loginPassword" placeholder="••••••" required autocomplete="current-password" minlength="6" maxlength="72">
+          <div class="password-field">
+            <input class="form-input password-field__input" type="password" id="loginPassword" placeholder="••••••" required autocomplete="current-password" minlength="6" maxlength="72">
+            <button
+              class="password-field__toggle"
+              type="button"
+              data-password-toggle="loginPassword"
+              aria-label="Mantén presionado para ver la contraseña"
+              aria-pressed="false"
+              title="Mantén presionado para ver la contraseña"
+            >
+              <svg class="password-field__icon password-field__icon--hidden" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/>
+                <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/>
+                <line x1="1" y1="1" x2="23" y2="23"/>
+                <path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"/>
+              </svg>
+              <svg class="password-field__icon password-field__icon--visible" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
+                <circle cx="12" cy="12" r="3"/>
+              </svg>
+            </button>
+          </div>
         </div>
         <p class="auth-error" id="loginError" hidden></p>
-        <button class="btn btn--primary btn--full" type="submit" id="loginBtn">Iniciar Sesión</button>
+        <button class="btn btn--primary btn--full btn--progress" type="submit" id="loginBtn">
+          <span class="btn__progress-fill" aria-hidden="true"></span>
+          <span class="btn__progress-content">
+            <span class="btn__spinner" aria-hidden="true"></span>
+            <span class="btn__progress-label">Iniciar Sesión</span>
+          </span>
+        </button>
       </form>
 
       <!-- Formulario REGISTRO -->
@@ -56,14 +83,66 @@
         </div>
         <div class="form-group">
           <label class="form-label" for="regEmail">Email</label>
-          <input class="form-input" type="email" id="regEmail" placeholder="tu@email.com" required autocomplete="email">
+          <input class="form-input" type="email" id="regEmail" placeholder="tu@email.com" required autocomplete="email" maxlength="254">
         </div>
         <div class="form-group">
           <label class="form-label" for="regPassword">Contraseña</label>
-          <input class="form-input" type="password" id="regPassword" placeholder="Mínimo 8 caracteres" required autocomplete="new-password" minlength="8" maxlength="72">
+          <div class="password-field">
+            <input class="form-input password-field__input" type="password" id="regPassword" placeholder="Mínimo 8 caracteres" required autocomplete="new-password" minlength="8" maxlength="72">
+            <button
+              class="password-field__toggle"
+              type="button"
+              data-password-toggle="regPassword"
+              aria-label="Mantén presionado para ver la contraseña"
+              aria-pressed="false"
+              title="Mantén presionado para ver la contraseña"
+            >
+              <svg class="password-field__icon password-field__icon--hidden" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/>
+                <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/>
+                <line x1="1" y1="1" x2="23" y2="23"/>
+                <path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"/>
+              </svg>
+              <svg class="password-field__icon password-field__icon--visible" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
+                <circle cx="12" cy="12" r="3"/>
+              </svg>
+            </button>
+          </div>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="regPasswordConfirm">Confirmar Contraseña</label>
+          <div class="password-field">
+            <input class="form-input password-field__input" type="password" id="regPasswordConfirm" placeholder="Repite tu contraseña" required autocomplete="new-password" minlength="8" maxlength="72">
+            <button
+              class="password-field__toggle"
+              type="button"
+              data-password-toggle="regPasswordConfirm"
+              aria-label="Mantén presionado para ver la contraseña"
+              aria-pressed="false"
+              title="Mantén presionado para ver la contraseña"
+            >
+              <svg class="password-field__icon password-field__icon--hidden" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/>
+                <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/>
+                <line x1="1" y1="1" x2="23" y2="23"/>
+                <path d="M14.12 14.12a3 3 0 1 1-4.24-4.24"/>
+              </svg>
+              <svg class="password-field__icon password-field__icon--visible" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
+                <circle cx="12" cy="12" r="3"/>
+              </svg>
+            </button>
+          </div>
         </div>
         <p class="auth-error" id="registerError" hidden></p>
-        <button class="btn btn--primary btn--full" type="submit" id="registerBtn">Crear Cuenta</button>
+        <button class="btn btn--primary btn--full btn--progress" type="submit" id="registerBtn">
+          <span class="btn__progress-fill" aria-hidden="true"></span>
+          <span class="btn__progress-content">
+            <span class="btn__spinner" aria-hidden="true"></span>
+            <span class="btn__progress-label">Crear Cuenta</span>
+          </span>
+        </button>
       </form>
     </div>
   </div>

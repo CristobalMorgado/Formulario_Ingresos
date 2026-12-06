@@ -17,6 +17,7 @@
 
   // Regex para validación de texto: letras, números, espacios y caracteres especiales del español
   var VALID_TEXT_REGEX = /^[a-zA-Z0-9\s.,\-ñÑáéíóúÁÉÍÓÚ]+$/;
+  var VALID_NAME_REGEX = /^[a-zA-Z0-9\s.\-ñÑáéíóúÁÉÍÓÚüÜ]+$/;
 
   // URL base del backend Node.js
   // Vacío = rutas relativas → funciona cuando Node.js sirve el frontend
@@ -54,22 +55,235 @@
   }
 
   // ============================================================
+  // UI HELPERS: OJO HOLD-TO-REVEAL & BARRA DE PROGRESO EN BOTÓN
+  // ============================================================
+
+  var activePasswordHiders = [];
+  var globalPasswordGuardsBound = false;
+
+  function hideAllPasswords(root) {
+    var scope = root || document;
+    var toggles = scope.querySelectorAll('[data-password-toggle]');
+    toggles.forEach(function (btn) {
+      var targetId = btn.getAttribute('data-password-toggle');
+      var input = targetId ? document.getElementById(targetId) : null;
+      if (input && input.type !== 'password') input.type = 'password';
+      btn.classList.remove('password-field__toggle--active');
+      btn.setAttribute('aria-pressed', 'false');
+    });
+  }
+
+  function ensureGlobalPasswordGuards() {
+    if (globalPasswordGuardsBound) return;
+    globalPasswordGuardsBound = true;
+
+    function releaseAll() {
+      activePasswordHiders.forEach(function (fn) { fn(); });
+    }
+
+    window.addEventListener('pointerup', releaseAll);
+    window.addEventListener('pointercancel', releaseAll);
+    window.addEventListener('blur', releaseAll);
+    document.addEventListener('visibilitychange', function () {
+      if (document.hidden) releaseAll();
+    });
+  }
+
+  /**
+   * Activa el comportamiento "mantener presionado para ver" en todos los botones
+   * [data-password-toggle] dentro del contenedor indicado.
+   * Si el usuario suelta el botón o sale de él, la contraseña vuelve a ocultarse al instante.
+   */
+  function bindPasswordHoldReveal(root) {
+    ensureGlobalPasswordGuards();
+    var scope = root || document;
+    var toggles = scope.querySelectorAll('[data-password-toggle]');
+
+    toggles.forEach(function (btn) {
+      if (btn.getAttribute('data-hold-bound') === 'true') return;
+      btn.setAttribute('data-hold-bound', 'true');
+
+      var targetId = btn.getAttribute('data-password-toggle');
+
+      function getInput() {
+        return targetId ? document.getElementById(targetId) : null;
+      }
+
+      function showPassword() {
+        var input = getInput();
+        if (!input) return;
+        input.type = 'text';
+        btn.classList.add('password-field__toggle--active');
+        btn.setAttribute('aria-pressed', 'true');
+      }
+
+      function hidePassword() {
+        var input = getInput();
+        if (input && input.type !== 'password') {
+          input.type = 'password';
+        }
+        btn.classList.remove('password-field__toggle--active');
+        btn.setAttribute('aria-pressed', 'false');
+      }
+
+      activePasswordHiders.push(hidePassword);
+
+      btn.addEventListener('pointerdown', function (e) {
+        if (e.button !== undefined && e.button !== 0) return;
+        e.preventDefault();
+        showPassword();
+      });
+
+      btn.addEventListener('pointerup', hidePassword);
+      btn.addEventListener('pointerleave', hidePassword);
+      btn.addEventListener('pointercancel', hidePassword);
+      btn.addEventListener('blur', hidePassword);
+      btn.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+
+      // Accesibilidad por teclado: solo visible mientras se mantiene Espacio o Enter
+      btn.addEventListener('keydown', function (e) {
+        if (e.key === ' ' || e.key === 'Enter') {
+          e.preventDefault();
+          showPassword();
+        }
+      });
+
+      btn.addEventListener('keyup', function (e) {
+        if (e.key === ' ' || e.key === 'Enter') {
+          hidePassword();
+        }
+      });
+    });
+  }
+
+  /**
+   * Controla la barra de carga integrada dentro de un botón (.btn--progress).
+   * Un tono más oscuro llena el botón progresivamente mientras autentica y carga datos.
+   */
+  function createButtonProgress(btn, defaultLabel) {
+    var fillEl  = btn ? btn.querySelector('.btn__progress-fill') : null;
+    var labelEl = btn ? btn.querySelector('.btn__progress-label') : null;
+    var currentPct = 0;
+    var ceilingPct = 52;
+    var creepTimer = null;
+    var slowTimer  = null;
+    var active     = false;
+
+    function applyWidth(pct) {
+      currentPct = Math.max(0, Math.min(100, pct));
+      if (fillEl) {
+        fillEl.style.width = currentPct.toFixed(1) + '%';
+      }
+    }
+
+    function setLabel(text) {
+      if (labelEl) {
+        labelEl.textContent = text;
+      } else if (btn) {
+        btn.textContent = text;
+      }
+    }
+
+    function clearTimers() {
+      if (creepTimer) { clearInterval(creepTimer); creepTimer = null; }
+      if (slowTimer)  { clearTimeout(slowTimer); slowTimer = null; }
+    }
+
+    return {
+      start: function (initialLabel) {
+        if (!btn) return;
+        clearTimers();
+        active = true;
+        ceilingPct = 52;
+        btn.disabled = true;
+        btn.classList.add('btn--loading');
+        setLabel(initialLabel || 'Ingresando...');
+        applyWidth(10);
+
+        // Avance suave asintótico para reflejar espera real sin congelarse
+        creepTimer = setInterval(function () {
+          if (!active) return;
+          if (currentPct < ceilingPct) {
+            var remaining = ceilingPct - currentPct;
+            var step = Math.max(0.6, remaining * 0.14);
+            applyWidth(Math.min(ceilingPct, currentPct + step));
+          }
+        }, 180);
+
+        // Si el servidor en Render tarda más de 4 s en responder, informar al usuario
+        slowTimer = setTimeout(function () {
+          if (!active || currentPct >= 66) return;
+          ceilingPct = 66;
+          setLabel('Despertando servidor...');
+        }, 4000);
+      },
+
+      advanceTo: function (pct, label, newCeiling) {
+        if (!active) return;
+        if (typeof newCeiling === 'number' && newCeiling > ceilingPct) {
+          ceilingPct = newCeiling;
+        }
+        if (typeof pct === 'number' && pct > currentPct) {
+          applyWidth(pct);
+        }
+        if (label) setLabel(label);
+      },
+
+      complete: function (doneLabel, onDone) {
+        clearTimers();
+        if (!btn) {
+          if (onDone) onDone();
+          return;
+        }
+        setLabel(doneLabel || '¡Listo!');
+        applyWidth(100);
+        setTimeout(function () {
+          active = false;
+          if (onDone) onDone();
+          // Restaurar estado limpio del botón cuando ya se ocultó el login
+          setTimeout(function () {
+            btn.classList.remove('btn--loading');
+            btn.disabled = false;
+            setLabel(defaultLabel);
+            applyWidth(0);
+          }, 120);
+        }, 260);
+      },
+
+      reset: function () {
+        clearTimers();
+        active = false;
+        if (!btn) return;
+        btn.classList.remove('btn--loading');
+        btn.disabled = false;
+        setLabel(defaultLabel);
+        applyWidth(0);
+      }
+    };
+  }
+
+  // ============================================================
   // AUTENTICACIÓN (Login / Registro / Logout)
   // ============================================================
 
   function setupAuth() {
-    var authScreen   = document.getElementById('authScreen');
-    var appMain      = document.getElementById('appMain');
-    var tabLogin     = document.getElementById('tabLogin');
-    var tabRegister  = document.getElementById('tabRegister');
-    var loginForm    = document.getElementById('loginForm');
-    var registerForm = document.getElementById('registerForm');
-    var loginError   = document.getElementById('loginError');
+    var authScreen    = document.getElementById('authScreen');
+    var tabLogin      = document.getElementById('tabLogin');
+    var tabRegister   = document.getElementById('tabRegister');
+    var loginForm     = document.getElementById('loginForm');
+    var registerForm  = document.getElementById('registerForm');
+    var loginError    = document.getElementById('loginError');
     var registerError = document.getElementById('registerError');
-    var logoutBtn    = document.getElementById('logoutBtn');
+    var logoutBtn     = document.getElementById('logoutBtn');
+    var loginProgress    = createButtonProgress(document.getElementById('loginBtn'), 'Iniciar Sesión');
+    var registerProgress = createButtonProgress(document.getElementById('registerBtn'), 'Crear Cuenta');
+
+    // Activar ojo "mantener presionado" en todos los campos de contraseña del login/registro
+    bindPasswordHoldReveal(authScreen);
 
     // Tabs
     tabLogin.addEventListener('click', function () {
+      hideAllPasswords(authScreen);
       tabLogin.classList.add('auth-tab--active');
       tabRegister.classList.remove('auth-tab--active');
       loginForm.removeAttribute('hidden');
@@ -78,6 +292,7 @@
     });
 
     tabRegister.addEventListener('click', function () {
+      hideAllPasswords(authScreen);
       tabRegister.classList.add('auth-tab--active');
       tabLogin.classList.remove('auth-tab--active');
       registerForm.removeAttribute('hidden');
@@ -88,71 +303,97 @@
     // Login
     loginForm.addEventListener('submit', function (e) {
       e.preventDefault();
+      hideAllPasswords(authScreen);
+
       var email    = document.getElementById('loginEmail').value.trim();
       var password = document.getElementById('loginPassword').value;
 
-      var btn = document.getElementById('loginBtn');
-      btn.disabled = true;
-      btn.textContent = 'Ingresando...';
       loginError.setAttribute('hidden', '');
+      loginProgress.start('Verificando credenciales...');
 
       fetch(API_BASE + '/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ email: email, password: password })
       })
-        .then(function (res) { return res.json().then(function (data) { return { ok: res.ok, data: data }; }); })
+        .then(function (res) {
+          return res.json()
+            .catch(function () { return {}; })
+            .then(function (data) { return { ok: res.ok, data: data }; });
+        })
         .then(function (result) {
           if (!result.ok) {
             loginError.textContent = result.data.error || 'Error al iniciar sesión';
             loginError.removeAttribute('hidden');
-            btn.disabled = false;
-            btn.textContent = 'Iniciar Sesión';
+            loginProgress.reset();
             return;
           }
-          onLoginSuccess(result.data);
+          loginProgress.advanceTo(68, 'Cargando tus finanzas...', 92);
+          onLoginSuccess(result.data, loginProgress, loginError);
         })
         .catch(function () {
           loginError.textContent = 'No se pudo conectar con el servidor';
           loginError.removeAttribute('hidden');
-          btn.disabled = false;
-          btn.textContent = 'Iniciar Sesión';
+          loginProgress.reset();
         });
     });
 
     // Registro
     registerForm.addEventListener('submit', function (e) {
       e.preventDefault();
-      var nombre   = document.getElementById('regName').value.trim();
-      var email    = document.getElementById('regEmail').value.trim();
-      var password = document.getElementById('regPassword').value;
+      hideAllPasswords(authScreen);
 
-      var btn = document.getElementById('registerBtn');
-      btn.disabled = true;
-      btn.textContent = 'Creando cuenta...';
+      var nombre          = document.getElementById('regName').value.trim();
+      var email           = document.getElementById('regEmail').value.trim();
+      var password        = document.getElementById('regPassword').value;
+      var passwordConfirm = document.getElementById('regPasswordConfirm').value;
+
       registerError.setAttribute('hidden', '');
+
+      if (nombre.length < 2 || nombre.length > 50 || !VALID_NAME_REGEX.test(nombre)) {
+        registerError.textContent = 'El nombre debe tener entre 2 y 50 caracteres válidos';
+        registerError.removeAttribute('hidden');
+        return;
+      }
+
+      if (password.length < 8 || password.length > 72) {
+        registerError.textContent = 'La contraseña debe tener entre 8 y 72 caracteres';
+        registerError.removeAttribute('hidden');
+        return;
+      }
+
+      if (password !== passwordConfirm) {
+        registerError.textContent = 'Las contraseñas no coinciden';
+        registerError.removeAttribute('hidden');
+        return;
+      }
+
+      registerProgress.start('Creando tu cuenta...');
 
       fetch(API_BASE + '/api/auth/registro', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ nombre: nombre, email: email, password: password })
       })
-        .then(function (res) { return res.json().then(function (data) { return { ok: res.ok, data: data }; }); })
+        .then(function (res) {
+          return res.json()
+            .catch(function () { return {}; })
+            .then(function (data) { return { ok: res.ok, data: data }; });
+        })
         .then(function (result) {
           if (!result.ok) {
             registerError.textContent = result.data.error || 'Error al crear la cuenta';
             registerError.removeAttribute('hidden');
-            btn.disabled = false;
-            btn.textContent = 'Crear Cuenta';
+            registerProgress.reset();
             return;
           }
-          onLoginSuccess(result.data);
+          registerProgress.advanceTo(68, 'Preparando tu billetera...', 92);
+          onLoginSuccess(result.data, registerProgress, registerError);
         })
         .catch(function () {
           registerError.textContent = 'No se pudo conectar con el servidor';
           registerError.removeAttribute('hidden');
-          btn.disabled = false;
-          btn.textContent = 'Crear Cuenta';
+          registerProgress.reset();
         });
     });
 
@@ -164,8 +405,9 @@
 
   var CURRENT_USER_EMAIL = '';
   var IS_ADMIN = false;
+  var EVENTS_INITIALIZED = false;
 
-  function onLoginSuccess(data) {
+  function onLoginSuccess(data, progress, errorEl) {
     AUTH_TOKEN = data.token;
     var email = data.usuario ? data.usuario.email : '';
     var rol   = data.usuario ? data.usuario.rol : '';
@@ -178,13 +420,12 @@
       }));
     } catch (e) { /* ignorar */ }
 
-    showApp(data.usuario.nombre, email, rol);
+    showApp(data.usuario.nombre, email, rol, progress, errorEl);
   }
 
-  function showApp(userName, userEmail, userRol) {
-    document.getElementById('authScreen').setAttribute('hidden', '');
-    var appMain = document.getElementById('appMain');
-    appMain.removeAttribute('hidden');
+  function showApp(userName, userEmail, userRol, progress, errorEl) {
+    var authScreen = document.getElementById('authScreen');
+    var appMain    = document.getElementById('appMain');
 
     var greeting = document.getElementById('userGreeting');
     if (greeting && userName) {
@@ -193,12 +434,41 @@
 
     checkAdminStatus(userEmail, userRol);
 
-    // Cargar datos
+    // Preparar DOM y eventos una sola vez
     cacheDom();
     loadUIPrefs();
     setDefaultPrefs();
-    render();
     setupEvents();
+
+    // Si proviene del formulario de login/registro, llenar la barra integrada antes de revelar la app
+    if (progress) {
+      initFromAPI(
+        progress,
+        function onReady() {
+          progress.complete('¡Listo!', function () {
+            authScreen.setAttribute('hidden', '');
+            appMain.removeAttribute('hidden');
+            render();
+            fetchEconomicIndicators();
+          });
+        },
+        function onFail(msg) {
+          AUTH_TOKEN = null;
+          try { localStorage.removeItem(AUTH_STORAGE_KEY); } catch (e) { /* ignorar */ }
+          progress.reset();
+          if (errorEl) {
+            errorEl.textContent = msg || 'No se pudieron cargar tus datos. Intenta nuevamente.';
+            errorEl.removeAttribute('hidden');
+          }
+        }
+      );
+      return;
+    }
+
+    // Restauración automática de sesión al recargar la página
+    authScreen.setAttribute('hidden', '');
+    appMain.removeAttribute('hidden');
+    render();
     fetchEconomicIndicators();
     initFromAPI();
   }
@@ -1298,6 +1568,9 @@
   // ============================================================
 
   function setupEvents() {
+    if (EVENTS_INITIALIZED) return;
+    EVENTS_INITIALIZED = true;
+
     // Initial balance
     dom.initialBalanceInput.addEventListener('focus', function () {
       var raw = this.value.replace(/\./g, '').replace(/,/g, '');
@@ -1584,15 +1857,26 @@
 
   /**
    * Carga en paralelo transacciones, categorías y saldos desde el backend.
-   * Reemplaza completamente a loadState() para datos.
+   * Si se pasa `progress`, actualiza la barra integrada del botón en lugar del overlay.
    */
-  function initFromAPI() {
-    showLoading();
+  function initFromAPI(progress, onReady, onFail) {
+    if (!progress) {
+      showLoading();
+    }
+
+    var completedSteps = 0;
+    function trackStep() {
+      completedSteps += 1;
+      if (progress) {
+        // 3 peticiones paralelas: 68% -> 77% -> 86% -> 95%
+        progress.advanceTo(68 + completedSteps * 9, 'Cargando tus finanzas...', 95);
+      }
+    }
 
     Promise.all([
-      authFetch('/api/transacciones').then(function (r) { if (!r.ok) throw new Error('transacciones'); return r.json(); }),
-      authFetch('/api/categorias').then(function (r) { if (!r.ok) throw new Error('categorias'); return r.json(); }),
-      authFetch('/api/saldos').then(function (r) { if (!r.ok) throw new Error('saldos'); return r.json(); })
+      authFetch('/api/transacciones').then(function (r) { if (!r.ok) throw new Error('transacciones'); return r.json(); }).then(function (d) { trackStep(); return d; }),
+      authFetch('/api/categorias').then(function (r) { if (!r.ok) throw new Error('categorias'); return r.json(); }).then(function (d) { trackStep(); return d; }),
+      authFetch('/api/saldos').then(function (r) { if (!r.ok) throw new Error('saldos'); return r.json(); }).then(function (d) { trackStep(); return d; })
     ])
       .then(function (results) {
         var transacciones = results[0];
@@ -1629,13 +1913,21 @@
           state.initialBalances[s.mes] = s.monto;
         });
 
-        hideLoading();
-        render();
+        if (progress && onReady) {
+          onReady();
+        } else {
+          hideLoading();
+          render();
+        }
         console.log('[API] Datos cargados desde MongoDB Atlas ✅');
       })
       .catch(function (err) {
         console.error('[API] Error al cargar datos:', err.message);
-        showApiError('No se pudo conectar con el servidor. ¿Está corriendo node index.js?');
+        if (progress && onFail) {
+          onFail('No se pudieron cargar tus datos desde el servidor. Intenta nuevamente.');
+        } else {
+          showApiError('No se pudo conectar con el servidor. ¿Está corriendo node index.js?');
+        }
       });
   }
 
