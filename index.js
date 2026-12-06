@@ -19,7 +19,7 @@ const Transaccion  = require('./models/Transaccion');
 const Categoria    = require('./models/Categoria');
 const SaldoInicial = require('./models/SaldoInicial');
 const Usuario      = require('./models/Usuario');
-const { NOMBRE_REGEX, EMAIL_REGEX } = require('./models/Usuario');
+const { NOMBRE_REGEX, EMAIL_REGEX, FOTO_PERFIL_REGEX, FOTO_PERFIL_MAX_CHARS } = require('./models/Usuario');
 const { auth, JWT_SECRET } = require('./middleware/auth');
 
 // Hash dummy de costo 12 para igualar tiempos de respuesta cuando el correo no existe en login
@@ -62,12 +62,22 @@ const corsOrigins = process.env.CORS_ORIGIN
   ? process.env.CORS_ORIGIN.split(',').map(o => o.trim())
   : false;
 app.use(cors({ origin: corsOrigins }));
-app.use(express.json({ limit: '10kb' }));
 
-// Manejo limpio de JSON malformado o que supere el límite de 10 KB
+// Límite estricto de 10 KB por defecto; únicamente PUT /api/auth/mi-perfil admite hasta 250 KB para foto comprimida
+const jsonLimitDefault = express.json({ limit: '10kb' });
+const jsonLimitPerfil  = express.json({ limit: '250kb' });
+app.use((req, res, next) => {
+  if (req.path === '/api/auth/mi-perfil' && req.method === 'PUT') {
+    return jsonLimitPerfil(req, res, next);
+  }
+  return jsonLimitDefault(req, res, next);
+});
+
+// Manejo limpio de JSON malformado o que supere el límite permitido
 app.use((err, req, res, next) => {
   if (err && err.type === 'entity.too.large') {
-    return res.status(413).json({ error: 'El cuerpo de la solicitud excede el límite permitido (10 KB).' });
+    const limite = (req.path === '/api/auth/mi-perfil' && req.method === 'PUT') ? '250 KB' : '10 KB';
+    return res.status(413).json({ error: `El cuerpo de la solicitud excede el límite permitido (${limite}).` });
   }
   if (err instanceof SyntaxError && err.status === 400 && 'body' in err) {
     return res.status(400).json({ error: 'Formato JSON inválido en la solicitud.' });
@@ -170,7 +180,9 @@ function serializarUsuarioPublico(usuario) {
     email: usuario.email,
     rol: tieneRolAdmin(usuario) ? 'admin' : 'user',
     activo: usuario.activo !== false,
-    debeCambiarPassword: Boolean(usuario.debeCambiarPassword)
+    debeCambiarPassword: Boolean(usuario.debeCambiarPassword),
+    fotoPerfil: usuario.fotoPerfil || '',
+    createdAt: usuario.createdAt || null
   };
 }
 
@@ -393,7 +405,8 @@ app.get('/api/auth/me', auth, async (req, res) => {
       ...usuario.toObject(),
       rol: tieneRolAdmin(usuario) ? 'admin' : 'user',
       activo: usuario.activo !== false,
-      debeCambiarPassword: Boolean(usuario.debeCambiarPassword)
+      debeCambiarPassword: Boolean(usuario.debeCambiarPassword),
+      fotoPerfil: usuario.fotoPerfil || ''
     });
   } catch (error) {
     manejarErrorServidor(res, error, 'GET /api/auth/me');
@@ -452,6 +465,79 @@ app.put('/api/auth/mi-password', auth, passwordChangeLimiter, async (req, res) =
   }
 });
 
+// PUT /api/auth/mi-perfil — actualizar nombre y/o foto de perfil propia
+app.put('/api/auth/mi-perfil', auth, async (req, res) => {
+  try {
+    const { nombre, fotoPerfil } = req.body || {};
+
+    if (nombre === undefined && fotoPerfil === undefined) {
+      return res.status(400).json({ error: 'Debes indicar al menos un campo a actualizar (nombre o foto).' });
+    }
+
+    const usuario = await Usuario.findById(req.usuarioId);
+    if (!usuario) {
+      return res.status(404).json({ error: 'Usuario no encontrado.' });
+    }
+
+    if (nombre !== undefined) {
+      if (typeof nombre !== 'string') {
+        return res.status(400).json({ error: 'Formato de nombre inválido.' });
+      }
+      const nombreClean = nombre.trim();
+      if (nombreClean.length < 2 || nombreClean.length > 50 || !NOMBRE_REGEX.test(nombreClean)) {
+        return res.status(400).json({ error: 'El nombre debe tener entre 2 y 50 caracteres válidos.' });
+      }
+      usuario.nombre = nombreClean;
+    }
+
+    if (fotoPerfil !== undefined) {
+      if (typeof fotoPerfil !== 'string') {
+        return res.status(400).json({ error: 'Formato de foto de perfil inválido.' });
+      }
+      if (fotoPerfil !== '') {
+        if (fotoPerfil.length > FOTO_PERFIL_MAX_CHARS) {
+          return res.status(400).json({ error: 'La imagen es demasiado pesada. Intenta con otra fotografía.' });
+        }
+        if (!FOTO_PERFIL_REGEX.test(fotoPerfil)) {
+          return res.status(400).json({ error: 'Solo se permiten imágenes JPG, PNG o WebP válidas.' });
+        }
+      }
+      usuario.fotoPerfil = fotoPerfil;
+    }
+
+    await usuario.save({ validateModifiedOnly: true });
+
+    res.json({
+      mensaje: 'Perfil actualizado correctamente.',
+      usuario: serializarUsuarioPublico(usuario)
+    });
+  } catch (error) {
+    manejarErrorSolicitud(res, error, 'PUT /api/auth/mi-perfil');
+  }
+});
+
+// POST /api/auth/cerrar-otras-sesiones — revoca tokens anteriores y emite uno nuevo para este dispositivo
+app.post('/api/auth/cerrar-otras-sesiones', auth, passwordChangeLimiter, async (req, res) => {
+  try {
+    const usuario = await Usuario.findById(req.usuarioId);
+    if (!usuario) {
+      return res.status(404).json({ error: 'Usuario no encontrado.' });
+    }
+
+    usuario.tokenVersion = (typeof usuario.tokenVersion === 'number' ? usuario.tokenVersion : 0) + 1;
+    await usuario.save({ validateModifiedOnly: true });
+
+    const token = generarToken(usuario, { scope: 'full' });
+    res.json({
+      mensaje: 'Todas las demás sesiones activas han sido cerradas.',
+      token,
+      usuario: serializarUsuarioPublico(usuario)
+    });
+  } catch (error) {
+    manejarErrorServidor(res, error, 'POST /api/auth/cerrar-otras-sesiones');
+  }
+});
+
 // ============================================================
 // PANEL DE ADMINISTRACIÓN (Solo Admin)
 // ============================================================
@@ -473,6 +559,7 @@ app.get('/api/admin/usuarios', auth, esAdmin, async (req, res) => {
           rol: tieneRolAdmin(u) ? 'admin' : 'user',
           activo: u.activo !== false,
           debeCambiarPassword: Boolean(u.debeCambiarPassword),
+          fotoPerfil: u.fotoPerfil || '',
           createdAt: u.createdAt,
           txCount,
           catCount

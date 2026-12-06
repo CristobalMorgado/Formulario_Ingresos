@@ -165,7 +165,7 @@
         <span class="month-nav__hint">Elija un Mes</span>
         <div class="month-nav__controls">
           <button class="month-nav__arrow" id="prevMonthBtn" type="button" title="Mes anterior" aria-label="Mes anterior">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
           </button>
           <div class="month-picker">
             <button class="month-picker__trigger" id="monthPickerBtn" type="button" aria-haspopup="true" aria-expanded="false">
@@ -175,21 +175,18 @@
             <div class="month-picker__dropdown" id="monthDropdown" hidden></div>
           </div>
           <button class="month-nav__arrow" id="nextMonthBtn" type="button" title="Mes siguiente" aria-label="Mes siguiente">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
           </button>
         </div>
       </div>
 
       <div class="header__actions">
-        <button class="btn btn--purple header__admin" id="adminPanelBtn" type="button" hidden title="Gestión de usuarios">
-          <svg class="header__admin-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <circle cx="12" cy="12" r="10"/>
-            <circle cx="12" cy="9.5" r="3.2"/>
-            <path d="M5.5 19.6c1.2-2.7 3.7-4.4 6.5-4.4s5.3 1.7 6.5 4.4"/>
-          </svg>
-          <span>Usuarios</span>
-        </button>
-        <button class="btn btn--danger header__logout" id="logoutBtn" title="Cerrar sesión">Cerrar Sesión</button>
+        <div class="header__welcome" id="headerUserWelcome">
+          <div class="header__avatar" id="headerAvatar" aria-hidden="true"></div>
+          <span class="header__greeting">Bienvenido, <strong id="userGreeting">Usuario</strong></span>
+        </div>
+        <button class="btn header__profile" id="profileBtn" type="button" title="Abrir mi perfil">Perfil</button>
+        <button class="btn btn--danger header__logout" id="logoutBtn" type="button" title="Cerrar sesión">Cerrar Sesión</button>
       </div>
     </header>
 

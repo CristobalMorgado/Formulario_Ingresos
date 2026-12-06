@@ -26,6 +26,7 @@
   // Token JWT de sesión
   var AUTH_TOKEN = null;
   var AUTH_STORAGE_KEY = 'billeteraJsAuth';
+  var AUTH_NOTICE_KEY  = 'billeteraAuthNotice';
 
   /**
    * Devuelve los headers necesarios para las peticiones autenticadas.
@@ -40,15 +41,36 @@
   }
 
   /**
-   * Fetch con autenticación. Si recibe 401, cierra la sesión automáticamente.
+   * Fetch con autenticación. Si recibe 401 por sesión inválida/revocada/desactivada,
+   * guarda el motivo y cierra la sesión automáticamente.
    */
   function authFetch(url, options) {
     options = options || {};
-    options.headers = authHeaders(options.headers);
-    return fetch(API_BASE + url, options).then(function (res) {
+    var allowPassword401 = options.allowPassword401 === true;
+    var fetchOpts = {};
+    for (var k in options) {
+      if (k !== 'allowPassword401') fetchOpts[k] = options[k];
+    }
+    fetchOpts.headers = authHeaders(options.headers);
+
+    return fetch(API_BASE + url, fetchOpts).then(function (res) {
       if (res.status === 401) {
-        logout();
-        throw new Error('Sesión expirada');
+        return res.clone().json().catch(function () { return {}; }).then(function (data) {
+          var code = data && data.code ? data.code : '';
+          var esErrorSesion = !allowPassword401 ||
+            code === 'TOKEN_REVOKED' ||
+            code === 'ACCOUNT_DISABLED' ||
+            code === 'ACCOUNT_NOT_FOUND';
+
+          if (esErrorSesion) {
+            if (data && data.error) {
+              try { sessionStorage.setItem(AUTH_NOTICE_KEY, data.error); } catch (e) { /* ignorar */ }
+            }
+            logout();
+            throw new Error(data.error || 'Sesión expirada');
+          }
+          return res;
+        });
       }
       return res;
     });
@@ -58,7 +80,6 @@
   // UI HELPERS: OJO HOLD-TO-REVEAL & BARRA DE PROGRESO EN BOTÓN
   // ============================================================
 
-  var activePasswordHiders = [];
   var globalPasswordGuardsBound = false;
 
   function hideAllPasswords(root) {
@@ -78,7 +99,7 @@
     globalPasswordGuardsBound = true;
 
     function releaseAll() {
-      activePasswordHiders.forEach(function (fn) { fn(); });
+      hideAllPasswords(document);
     }
 
     window.addEventListener('pointerup', releaseAll);
@@ -126,8 +147,6 @@
         btn.setAttribute('aria-pressed', 'false');
       }
 
-      activePasswordHiders.push(hidePassword);
-
       btn.addEventListener('pointerdown', function (e) {
         if (e.button !== undefined && e.button !== 0) return;
         e.preventDefault();
@@ -154,6 +173,71 @@
         }
       });
     });
+  }
+
+  /**
+   * Crea programáticamente un campo de contraseña (.password-field) con botón ojo
+   * "mantener presionado para ver", usando DOM seguro sin innerHTML.
+   */
+  function createPasswordFieldNode(opts) {
+    var wrap = document.createElement('div');
+    wrap.className = 'password-field';
+
+    var input = document.createElement('input');
+    input.className = 'form-input password-field__input';
+    input.type = 'password';
+    input.id = opts.id;
+    input.placeholder = opts.placeholder || '••••••••';
+    input.autocomplete = opts.autocomplete || 'new-password';
+    if (opts.required !== false) input.required = true;
+    if (opts.minLength) input.minLength = opts.minLength;
+    input.maxLength = opts.maxLength || 72;
+
+    var btn = document.createElement('button');
+    btn.className = 'password-field__toggle';
+    btn.type = 'button';
+    btn.setAttribute('data-password-toggle', opts.id);
+    btn.setAttribute('aria-label', 'Mantén presionado para ver la contraseña');
+    btn.setAttribute('aria-pressed', 'false');
+    btn.title = 'Mantén presionado para ver la contraseña';
+
+    var svgNS = 'http://www.w3.org/2000/svg';
+
+    function makeSvg(cls, paths) {
+      var svg = document.createElementNS(svgNS, 'svg');
+      svg.setAttribute('class', 'password-field__icon ' + cls);
+      svg.setAttribute('width', '18');
+      svg.setAttribute('height', '18');
+      svg.setAttribute('viewBox', '0 0 24 24');
+      svg.setAttribute('fill', 'none');
+      svg.setAttribute('stroke', 'currentColor');
+      svg.setAttribute('stroke-width', '2');
+      svg.setAttribute('stroke-linecap', 'round');
+      svg.setAttribute('stroke-linejoin', 'round');
+      svg.setAttribute('aria-hidden', 'true');
+      paths.forEach(function (spec) {
+        var el = document.createElementNS(svgNS, spec.tag);
+        for (var attr in spec.attrs) el.setAttribute(attr, spec.attrs[attr]);
+        svg.appendChild(el);
+      });
+      return svg;
+    }
+
+    btn.appendChild(makeSvg('password-field__icon--hidden', [
+      { tag: 'path', attrs: { d: 'M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94' } },
+      { tag: 'path', attrs: { d: 'M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19' } },
+      { tag: 'line', attrs: { x1: '1', y1: '1', x2: '23', y2: '23' } },
+      { tag: 'path', attrs: { d: 'M14.12 14.12a3 3 0 1 1-4.24-4.24' } }
+    ]));
+
+    btn.appendChild(makeSvg('password-field__icon--visible', [
+      { tag: 'path', attrs: { d: 'M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z' } },
+      { tag: 'circle', attrs: { cx: '12', cy: '12', r: '3' } }
+    ]));
+
+    wrap.appendChild(input);
+    wrap.appendChild(btn);
+    return { wrap: wrap, input: input, button: btn };
   }
 
   /**
@@ -281,6 +365,16 @@
     // Activar ojo "mantener presionado" en todos los campos de contraseña del login/registro
     bindPasswordHoldReveal(authScreen);
 
+    // Mostrar aviso de sesión cerrada (ej. cuenta desactivada o clave modificada)
+    try {
+      var authNotice = sessionStorage.getItem(AUTH_NOTICE_KEY);
+      if (authNotice) {
+        sessionStorage.removeItem(AUTH_NOTICE_KEY);
+        loginError.textContent = authNotice;
+        loginError.removeAttribute('hidden');
+      }
+    } catch (e) { /* ignorar */ }
+
     // Tabs
     tabLogin.addEventListener('click', function () {
       hideAllPasswords(authScreen);
@@ -403,36 +497,117 @@
     });
   }
 
+  var CURRENT_USER = {
+    id: '',
+    nombre: '',
+    email: '',
+    rol: 'user',
+    activo: true,
+    debeCambiarPassword: false,
+    fotoPerfil: '',
+    createdAt: null
+  };
   var CURRENT_USER_EMAIL = '';
   var IS_ADMIN = false;
   var EVENTS_INITIALIZED = false;
+  var MODAL_LOCKED = false;
+  var ADMIN_USERS_CACHE = [];
+
+  function setCurrentUser(u) {
+    if (!u) return;
+    CURRENT_USER.id = u.id || u._id || CURRENT_USER.id || '';
+    CURRENT_USER.nombre = u.nombre || CURRENT_USER.nombre || 'Usuario';
+    CURRENT_USER.email = u.email || CURRENT_USER.email || '';
+    CURRENT_USER.rol = u.rol || CURRENT_USER.rol || 'user';
+    CURRENT_USER.activo = u.activo !== false;
+    CURRENT_USER.debeCambiarPassword = Boolean(u.debeCambiarPassword);
+    if (typeof u.fotoPerfil === 'string') {
+      CURRENT_USER.fotoPerfil = u.fotoPerfil;
+    }
+    if (u.createdAt !== undefined) {
+      CURRENT_USER.createdAt = u.createdAt;
+    }
+    CURRENT_USER_EMAIL = CURRENT_USER.email;
+    IS_ADMIN = (CURRENT_USER.rol === 'admin');
+  }
+
+  function persistAuthUser() {
+    if (!AUTH_TOKEN) return;
+    var payload = {
+      token: AUTH_TOKEN,
+      id: CURRENT_USER.id,
+      nombre: CURRENT_USER.nombre,
+      email: CURRENT_USER.email,
+      rol: CURRENT_USER.rol,
+      fotoPerfil: CURRENT_USER.fotoPerfil || '',
+      createdAt: CURRENT_USER.createdAt || null
+    };
+    try {
+      localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(payload));
+    } catch (e) {
+      // Si el almacenamiento está justo por tamaño de foto, guardar sin foto (se sincroniza en /api/auth/me)
+      try {
+        payload.fotoPerfil = '';
+        localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(payload));
+      } catch (_) { /* ignorar */ }
+    }
+  }
+
+  function getUserInitials(nombre) {
+    var clean = String(nombre || 'U').trim();
+    if (!clean) return 'U';
+    var parts = clean.split(/\s+/);
+    if (parts.length >= 2) {
+      return (parts[0].charAt(0) + parts[1].charAt(0)).toUpperCase();
+    }
+    return clean.substring(0, 2).toUpperCase();
+  }
+
+  function renderAvatarElement(container, fotoPerfil, nombre, imgClass) {
+    if (!container) return;
+    while (container.firstChild) container.removeChild(container.firstChild);
+    if (typeof fotoPerfil === 'string' && fotoPerfil.indexOf('data:image/') === 0) {
+      var img = document.createElement('img');
+      img.src = fotoPerfil;
+      img.alt = nombre || 'Foto de perfil';
+      if (imgClass) img.className = imgClass;
+      container.appendChild(img);
+    } else {
+      container.textContent = getUserInitials(nombre);
+    }
+  }
+
+  function updateHeaderUserUI() {
+    var greetingEl = document.getElementById('userGreeting');
+    if (greetingEl) {
+      greetingEl.textContent = CURRENT_USER.nombre || 'Usuario';
+    }
+    var avatarEl = document.getElementById('headerAvatar');
+    if (avatarEl) {
+      renderAvatarElement(avatarEl, CURRENT_USER.fotoPerfil, CURRENT_USER.nombre, 'header__avatar-img');
+    }
+    var profileBtn = document.getElementById('profileBtn');
+    if (profileBtn && profileBtn.getAttribute('data-profile-bound') !== 'true') {
+      profileBtn.setAttribute('data-profile-bound', 'true');
+      profileBtn.addEventListener('click', function () {
+        openProfileModal('perfil');
+      });
+    }
+  }
 
   function onLoginSuccess(data, progress, errorEl) {
     AUTH_TOKEN = data.token;
-    var email = data.usuario ? data.usuario.email : '';
-    var rol   = data.usuario ? data.usuario.rol : '';
-    try {
-      localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify({
-        token: data.token,
-        nombre: data.usuario.nombre,
-        email: email,
-        rol: rol
-      }));
-    } catch (e) { /* ignorar */ }
-
-    showApp(data.usuario.nombre, email, rol, progress, errorEl);
+    setCurrentUser(data.usuario || {});
+    persistAuthUser();
+    showApp(CURRENT_USER, progress, errorEl);
   }
 
-  function showApp(userName, userEmail, userRol, progress, errorEl) {
+  function showApp(userData, progress, errorEl) {
     var authScreen = document.getElementById('authScreen');
     var appMain    = document.getElementById('appMain');
 
-    var greeting = document.getElementById('userGreeting');
-    if (greeting && userName) {
-      greeting.textContent = 'Hola, ' + userName;
-    }
-
-    checkAdminStatus(userEmail, userRol);
+    setCurrentUser(userData);
+    updateHeaderUserUI();
 
     // Preparar DOM y eventos una sola vez
     cacheDom();
@@ -442,12 +617,23 @@
 
     // Si proviene del formulario de login/registro, llenar la barra integrada antes de revelar la app
     if (progress) {
+      if (CURRENT_USER.debeCambiarPassword) {
+        progress.complete('¡Listo!', function () {
+          authScreen.setAttribute('hidden', '');
+          appMain.removeAttribute('hidden');
+          render();
+          openForcedPasswordChangeModal();
+        });
+        return;
+      }
+
       initFromAPI(
         progress,
         function onReady() {
           progress.complete('¡Listo!', function () {
             authScreen.setAttribute('hidden', '');
             appMain.removeAttribute('hidden');
+            updateHeaderUserUI();
             render();
             fetchEconomicIndicators();
           });
@@ -473,117 +659,1504 @@
     initFromAPI();
   }
 
-  function checkAdminStatus(email, rol) {
-    CURRENT_USER_EMAIL = email || '';
-    IS_ADMIN = (rol === 'admin');
-    var adminBtn = document.getElementById('adminPanelBtn');
-    if (adminBtn) {
-      if (IS_ADMIN) {
-        adminBtn.removeAttribute('hidden');
-        adminBtn.onclick = openAdminPanel;
-      } else {
-        adminBtn.setAttribute('hidden', '');
+  // ============================================================
+  // MÓDULO PERFIL PERSONAL & GESTIÓN DE USUARIOS (ADMIN)
+  // ============================================================
+
+  function processProfileImageFile(file, onSuccess, onError) {
+    var allowedTypes = ['image/jpeg', 'image/png', 'image/webp'];
+    if (!file || allowedTypes.indexOf(file.type) === -1) {
+      onError('Selecciona una imagen válida en formato JPG, PNG o WebP.');
+      return;
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      onError('La imagen seleccionada supera el límite de 10 MB.');
+      return;
+    }
+
+    var reader = new FileReader();
+    reader.onload = function (ev) {
+      var img = new Image();
+      img.onload = function () {
+        try {
+          var size = 200;
+          var canvas = document.createElement('canvas');
+          canvas.width = size;
+          canvas.height = size;
+          var ctx = canvas.getContext('2d');
+          var minSide = Math.min(img.width, img.height);
+          var sx = Math.floor((img.width - minSide) / 2);
+          var sy = Math.floor((img.height - minSide) / 2);
+          ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
+
+          var dataUrl = '';
+          try {
+            dataUrl = canvas.toDataURL('image/webp', 0.82);
+          } catch (_) { /* fallback abajo */ }
+          if (!dataUrl || dataUrl.indexOf('data:image/webp') !== 0) {
+            dataUrl = canvas.toDataURL('image/jpeg', 0.82);
+          }
+          if (dataUrl.length > 190000) {
+            dataUrl = canvas.toDataURL('image/jpeg', 0.65);
+          }
+          if (dataUrl.length > 190000) {
+            onError('No se pudo comprimir lo suficiente la imagen. Prueba con otra fotografía.');
+            return;
+          }
+          onSuccess(dataUrl);
+        } catch (err) {
+          onError('No se pudo procesar la imagen seleccionada.');
+        }
+      };
+      img.onerror = function () {
+        onError('El archivo seleccionado no es una imagen válida.');
+      };
+      img.src = ev.target.result;
+    };
+    reader.onerror = function () {
+      onError('Error al leer la imagen desde tu dispositivo.');
+    };
+    reader.readAsDataURL(file);
+  }
+
+  function setInlineAlert(el, type, text) {
+    if (!el) return;
+    el.className = 'profile-alert profile-alert--' + type;
+    el.textContent = text;
+    el.removeAttribute('hidden');
+  }
+
+  function clearInlineAlert(el) {
+    if (!el) return;
+    el.textContent = '';
+    el.setAttribute('hidden', '');
+  }
+
+  function escapeCsvCell(val) {
+    var str = String(val === undefined || val === null ? '' : val);
+    // Protección contra CSV Formula Injection (=, +, -, @ al inicio)
+    if (/^[=+\-@\t\r]/.test(str)) {
+      str = "'" + str;
+    }
+    if (str.indexOf(';') !== -1 || str.indexOf('"') !== -1 || str.indexOf('\n') !== -1) {
+      return '"' + str.replace(/"/g, '""') + '"';
+    }
+    return str;
+  }
+
+  function triggerDownloadFile(filename, content, mimeType) {
+    var blob = new Blob([content], { type: mimeType });
+    var url = URL.createObjectURL(blob);
+    var link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+  }
+
+  function buildDateForMonth(monthKey) {
+    var today = new Date();
+    var parts = String(monthKey || getCurrentMonthKey()).split('-');
+    var year  = parseInt(parts[0], 10);
+    var month = parseInt(parts[1], 10);
+    var maxDay = new Date(year, month, 0).getDate();
+    var day = Math.min(today.getDate(), maxDay);
+    return year + '-' + String(month).padStart(2, '0') + '-' + String(day).padStart(2, '0');
+  }
+
+  function resolveTransactionDate(tx) {
+    var mes = tx.mes || '';
+    var fechaIso = '';
+    if (tx.fecha) {
+      var raw = String(tx.fecha);
+      if (/^\d{4}-\d{2}-\d{2}/.test(raw)) {
+        fechaIso = raw.substring(0, 10);
       }
     }
+
+    // Recuperar el día real desde createdAt si el registro antiguo fue guardado con día fijo 15
+    if (tx.createdAt && (!fechaIso || (mes && fechaIso === mes + '-15'))) {
+      var created = new Date(tx.createdAt);
+      if (!isNaN(created.getTime())) {
+        var cYear  = created.getFullYear();
+        var cMonth = String(created.getMonth() + 1).padStart(2, '0');
+        var cDay   = String(created.getDate()).padStart(2, '0');
+        var createdMonth = cYear + '-' + cMonth;
+        if (!mes || createdMonth === mes) {
+          fechaIso = createdMonth + '-' + cDay;
+        }
+      }
+    }
+
+    if (fechaIso) return fechaIso;
+    return mes ? buildDateForMonth(mes) : getToday();
   }
 
-  function openAdminPanel() {
-    openModal('Gestión de Usuarios (Administrador)', '<div id="adminModalContent"><p style="text-align:center;padding:20px;color:var(--text-muted)">Cargando usuarios...</p></div>');
-    fetchUsersList();
+  function formatDateDMY(isoDate) {
+    if (!isoDate || !/^\d{4}-\d{2}-\d{2}$/.test(isoDate)) return isoDate || '';
+    var p = isoDate.split('-');
+    return p[2] + '-' + p[1] + '-' + p[0];
   }
 
-  function fetchUsersList() {
-    var container = document.getElementById('adminModalContent');
-    if (!container) return;
+  function exportTransactionsCSV() {
+    var header = ['Fecha', 'Tipo', 'Categoría', 'Descripción', 'Monto (CLP)'].join(';');
+    var rows = state.transactions.slice().sort(function (a, b) {
+      return String(b.date || '').localeCompare(String(a.date || ''));
+    }).map(function (tx) {
+      var tipoLabel = tx.type === 'income' ? 'Ingreso' : 'Gasto';
+      return [
+        escapeCsvCell(formatDateDMY(tx.date || '')),
+        escapeCsvCell(tipoLabel),
+        escapeCsvCell(tx.category || ''),
+        escapeCsvCell(tx.description || ''),
+        escapeCsvCell(Math.round(tx.amount || 0))
+      ].join(';');
+    });
+    // BOM UTF-8 para que Excel en español reconozca tildes y ñ automáticamente
+    var csvContent = '\uFEFF' + [header].concat(rows).join('\r\n');
+    triggerDownloadFile('billetera_movimientos_' + getToday() + '.csv', csvContent, 'text/csv;charset=utf-8;');
+    showToast('Movimientos exportados en formato Excel (CSV)');
+  }
 
-    authFetch('/api/admin/usuarios')
-      .then(function (res) {
-        if (!res.ok) throw new Error('Error ' + res.status);
-        return res.json();
+  function exportBackupJSON() {
+    var backup = {
+      aplicacion: 'Billetera.JS',
+      exportadoEl: new Date().toISOString(),
+      usuario: {
+        nombre: CURRENT_USER.nombre,
+        email: CURRENT_USER.email
+      },
+      saldosIniciales: state.initialBalances,
+      categorias: {
+        ingresos: state.incomeCategories.map(function (c) { return c.nombre; }),
+        gastos: state.expenseCategories.map(function (c) { return c.nombre; })
+      },
+      transacciones: state.transactions
+    };
+    triggerDownloadFile(
+      'billetera_respaldo_' + getToday() + '.json',
+      JSON.stringify(backup, null, 2),
+      'application/json;charset=utf-8;'
+    );
+    showToast('Respaldo JSON descargado correctamente');
+  }
+
+  function openProfileModal(initialTab) {
+    var activeTab = initialTab || 'perfil';
+    if (activeTab === 'usuarios' && !IS_ADMIN) activeTab = 'perfil';
+
+    var root = document.createElement('div');
+    root.className = 'profile-modal';
+
+    var tabsBar = document.createElement('div');
+    tabsBar.className = 'profile-tabs';
+
+    var tabDefs = [
+      { id: 'perfil', label: 'Mi Perfil' },
+      { id: 'seguridad', label: 'Seguridad' },
+      { id: 'datos', label: 'Mis Datos' }
+    ];
+    if (IS_ADMIN) {
+      tabDefs.push({ id: 'usuarios', label: 'Usuarios (Admin)' });
+    }
+
+    var contentHost = document.createElement('div');
+    contentHost.id = 'profileTabHost';
+
+    var tabButtons = {};
+    tabDefs.forEach(function (t) {
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'profile-tab' + (t.id === activeTab ? ' profile-tab--active' : '');
+      btn.textContent = t.label;
+      btn.addEventListener('click', function () {
+        switchTab(t.id);
+      });
+      tabButtons[t.id] = btn;
+      tabsBar.appendChild(btn);
+    });
+
+    root.appendChild(tabsBar);
+    root.appendChild(contentHost);
+
+    function switchTab(tabId) {
+      hideAllPasswords(contentHost);
+      activeTab = tabId;
+      Object.keys(tabButtons).forEach(function (id) {
+        tabButtons[id].classList.toggle('profile-tab--active', id === tabId);
+      });
+      while (contentHost.firstChild) contentHost.removeChild(contentHost.firstChild);
+
+      if (tabId === 'perfil') {
+        contentHost.appendChild(buildProfileInfoTab());
+      } else if (tabId === 'seguridad') {
+        contentHost.appendChild(buildProfileSecurityTab());
+      } else if (tabId === 'datos') {
+        contentHost.appendChild(buildProfileDataTab());
+      } else if (tabId === 'usuarios' && IS_ADMIN) {
+        contentHost.appendChild(buildAdminUsersTab(switchTab));
+      }
+      bindPasswordHoldReveal(contentHost);
+    }
+
+    openModal('Mi Perfil y Cuenta', root, { wide: true });
+    switchTab(activeTab);
+  }
+
+  function buildProfileInfoTab() {
+    var layout = document.createElement('div');
+    layout.className = 'profile-layout';
+
+    // Columna izquierda: Foto de perfil
+    var avatarCard = document.createElement('div');
+    avatarCard.className = 'profile-card profile-avatar-card';
+
+    var preview = document.createElement('div');
+    preview.className = 'profile-avatar-preview';
+    renderAvatarElement(preview, CURRENT_USER.fotoPerfil, CURRENT_USER.nombre);
+
+    var avatarAlert = document.createElement('div');
+    avatarAlert.className = 'profile-alert';
+    avatarAlert.setAttribute('hidden', '');
+
+    var fileInput = document.createElement('input');
+    fileInput.type = 'file';
+    fileInput.accept = 'image/jpeg,image/png,image/webp';
+    fileInput.className = 'profile-file-input';
+
+    var actions = document.createElement('div');
+    actions.className = 'profile-avatar-actions';
+
+    var uploadBtn = document.createElement('button');
+    uploadBtn.type = 'button';
+    uploadBtn.className = 'btn btn--primary';
+    uploadBtn.textContent = CURRENT_USER.fotoPerfil ? 'Cambiar foto' : 'Subir foto de perfil';
+
+    var removeBtn = document.createElement('button');
+    removeBtn.type = 'button';
+    removeBtn.className = 'btn btn--ghost';
+    removeBtn.textContent = 'Quitar foto';
+    if (!CURRENT_USER.fotoPerfil) removeBtn.setAttribute('hidden', '');
+
+    var hint = document.createElement('p');
+    hint.className = 'profile-hint';
+    hint.textContent = 'JPG, PNG o WebP. Se recorta y optimiza automáticamente.';
+
+    uploadBtn.addEventListener('click', function () {
+      clearInlineAlert(avatarAlert);
+      fileInput.value = '';
+      fileInput.click();
+    });
+
+    fileInput.addEventListener('change', function () {
+      var file = fileInput.files && fileInput.files[0];
+      if (!file) return;
+      clearInlineAlert(avatarAlert);
+      uploadBtn.disabled = true;
+      uploadBtn.textContent = 'Procesando...';
+
+      processProfileImageFile(
+        file,
+        function (dataUrl) {
+          authFetch('/api/auth/mi-perfil', {
+            method: 'PUT',
+            body: JSON.stringify({ fotoPerfil: dataUrl })
+          })
+            .then(function (res) {
+              return res.json().catch(function () { return {}; }).then(function (d) { return { ok: res.ok, data: d }; });
+            })
+            .then(function (result) {
+              uploadBtn.disabled = false;
+              if (!result.ok) {
+                uploadBtn.textContent = CURRENT_USER.fotoPerfil ? 'Cambiar foto' : 'Subir foto de perfil';
+                setInlineAlert(avatarAlert, 'error', result.data.error || 'No se pudo guardar la foto.');
+                return;
+              }
+              setCurrentUser(result.data.usuario);
+              persistAuthUser();
+              updateHeaderUserUI();
+              renderAvatarElement(preview, CURRENT_USER.fotoPerfil, CURRENT_USER.nombre);
+              uploadBtn.textContent = 'Cambiar foto';
+              removeBtn.removeAttribute('hidden');
+              setInlineAlert(avatarAlert, 'success', 'Foto de perfil actualizada.');
+              showToast('Foto de perfil guardada');
+            })
+            .catch(function () {
+              uploadBtn.disabled = false;
+              uploadBtn.textContent = CURRENT_USER.fotoPerfil ? 'Cambiar foto' : 'Subir foto de perfil';
+              setInlineAlert(avatarAlert, 'error', 'Error de conexión al subir la foto.');
+            });
+        },
+        function (errMsg) {
+          uploadBtn.disabled = false;
+          uploadBtn.textContent = CURRENT_USER.fotoPerfil ? 'Cambiar foto' : 'Subir foto de perfil';
+          setInlineAlert(avatarAlert, 'error', errMsg);
+        }
+      );
+    });
+
+    removeBtn.addEventListener('click', function () {
+      clearInlineAlert(avatarAlert);
+      removeBtn.disabled = true;
+      authFetch('/api/auth/mi-perfil', {
+        method: 'PUT',
+        body: JSON.stringify({ fotoPerfil: '' })
       })
-      .then(function (users) {
-        if (!Array.isArray(users) || users.length === 0) {
-          container.innerHTML = '<p style="color:var(--text-muted);text-align:center;padding:20px">No hay usuarios registrados</p>';
+        .then(function (res) {
+          return res.json().catch(function () { return {}; }).then(function (d) { return { ok: res.ok, data: d }; });
+        })
+        .then(function (result) {
+          removeBtn.disabled = false;
+          if (!result.ok) {
+            setInlineAlert(avatarAlert, 'error', result.data.error || 'No se pudo quitar la foto.');
+            return;
+          }
+          setCurrentUser(result.data.usuario);
+          persistAuthUser();
+          updateHeaderUserUI();
+          renderAvatarElement(preview, '', CURRENT_USER.nombre);
+          uploadBtn.textContent = 'Subir foto de perfil';
+          removeBtn.setAttribute('hidden', '');
+          setInlineAlert(avatarAlert, 'success', 'Foto eliminada.');
+          showToast('Foto de perfil quitada');
+        })
+        .catch(function () {
+          removeBtn.disabled = false;
+          setInlineAlert(avatarAlert, 'error', 'Error de conexión al quitar la foto.');
+        });
+    });
+
+    actions.appendChild(uploadBtn);
+    actions.appendChild(removeBtn);
+    avatarCard.appendChild(preview);
+    avatarCard.appendChild(avatarAlert);
+    avatarCard.appendChild(fileInput);
+    avatarCard.appendChild(actions);
+    avatarCard.appendChild(hint);
+
+    // Columna derecha: Datos personales
+    var infoCard = document.createElement('div');
+    infoCard.className = 'profile-card';
+
+    var title = document.createElement('h4');
+    title.className = 'profile-card__title';
+    title.textContent = 'Información Personal';
+
+    var desc = document.createElement('p');
+    desc.className = 'profile-card__desc';
+    desc.textContent = 'Actualiza cómo se muestra tu nombre en tu cuenta personal.';
+
+    var meta = document.createElement('div');
+    meta.className = 'profile-meta';
+
+    var roleChip = document.createElement('span');
+    roleChip.className = 'profile-meta__chip';
+    roleChip.textContent = IS_ADMIN ? 'Rol: Administrador' : 'Cuenta Personal';
+    meta.appendChild(roleChip);
+
+    if (CURRENT_USER.createdAt) {
+      var dateChip = document.createElement('span');
+      dateChip.className = 'profile-meta__chip';
+      dateChip.textContent = 'Miembro desde: ' + new Date(CURRENT_USER.createdAt).toLocaleDateString('es-CL');
+      meta.appendChild(dateChip);
+    }
+
+    var formAlert = document.createElement('div');
+    formAlert.className = 'profile-alert';
+    formAlert.setAttribute('hidden', '');
+
+    var form = document.createElement('form');
+
+    var nameGroup = document.createElement('div');
+    nameGroup.className = 'form-group';
+    var nameLabel = document.createElement('label');
+    nameLabel.className = 'form-label';
+    nameLabel.setAttribute('for', 'profileNameInput');
+    nameLabel.textContent = 'Nombre completo';
+    var nameInput = document.createElement('input');
+    nameInput.className = 'form-input';
+    nameInput.type = 'text';
+    nameInput.id = 'profileNameInput';
+    nameInput.value = CURRENT_USER.nombre || '';
+    nameInput.minLength = 2;
+    nameInput.maxLength = 50;
+    nameInput.required = true;
+    nameGroup.appendChild(nameLabel);
+    nameGroup.appendChild(nameInput);
+
+    var emailGroup = document.createElement('div');
+    emailGroup.className = 'form-group';
+    var emailLabel = document.createElement('label');
+    emailLabel.className = 'form-label';
+    emailLabel.setAttribute('for', 'profileEmailReadonly');
+    emailLabel.textContent = 'Correo electrónico';
+    var emailInput = document.createElement('input');
+    emailInput.className = 'form-input';
+    emailInput.type = 'email';
+    emailInput.id = 'profileEmailReadonly';
+    emailInput.value = CURRENT_USER.email || '';
+    emailInput.readOnly = true;
+    emailInput.disabled = true;
+    emailGroup.appendChild(emailLabel);
+    emailGroup.appendChild(emailInput);
+
+    var formActions = document.createElement('div');
+    formActions.className = 'form-actions';
+    var saveBtn = document.createElement('button');
+    saveBtn.type = 'submit';
+    saveBtn.className = 'btn btn--primary';
+    saveBtn.textContent = 'Guardar nombre';
+    formActions.appendChild(saveBtn);
+
+    form.appendChild(nameGroup);
+    form.appendChild(emailGroup);
+    form.appendChild(formActions);
+
+    form.addEventListener('submit', function (e) {
+      e.preventDefault();
+      clearInlineAlert(formAlert);
+      var nuevoNombre = nameInput.value.trim();
+
+      if (nuevoNombre.length < 2 || nuevoNombre.length > 50 || !VALID_NAME_REGEX.test(nuevoNombre)) {
+        setInlineAlert(formAlert, 'error', 'El nombre debe tener entre 2 y 50 caracteres válidos.');
+        return;
+      }
+
+      if (nuevoNombre === CURRENT_USER.nombre) {
+        setInlineAlert(formAlert, 'warning', 'No hay cambios en el nombre.');
+        return;
+      }
+
+      saveBtn.disabled = true;
+      saveBtn.textContent = 'Guardando...';
+
+      authFetch('/api/auth/mi-perfil', {
+        method: 'PUT',
+        body: JSON.stringify({ nombre: nuevoNombre })
+      })
+        .then(function (res) {
+          return res.json().catch(function () { return {}; }).then(function (d) { return { ok: res.ok, data: d }; });
+        })
+        .then(function (result) {
+          saveBtn.disabled = false;
+          saveBtn.textContent = 'Guardar nombre';
+          if (!result.ok) {
+            setInlineAlert(formAlert, 'error', result.data.error || 'No se pudo actualizar el nombre.');
+            return;
+          }
+          setCurrentUser(result.data.usuario);
+          persistAuthUser();
+          updateHeaderUserUI();
+          renderAvatarElement(preview, CURRENT_USER.fotoPerfil, CURRENT_USER.nombre);
+          setInlineAlert(formAlert, 'success', 'Nombre actualizado correctamente.');
+          showToast('Nombre actualizado');
+        })
+        .catch(function () {
+          saveBtn.disabled = false;
+          saveBtn.textContent = 'Guardar nombre';
+          setInlineAlert(formAlert, 'error', 'Error de conexión al guardar.');
+        });
+    });
+
+    infoCard.appendChild(title);
+    infoCard.appendChild(desc);
+    infoCard.appendChild(meta);
+    infoCard.appendChild(formAlert);
+    infoCard.appendChild(form);
+
+    layout.appendChild(avatarCard);
+    layout.appendChild(infoCard);
+    return layout;
+  }
+
+  function buildProfileSecurityTab() {
+    var grid = document.createElement('div');
+    grid.className = 'profile-security-grid';
+
+    // Tarjeta izquierda: Cambiar mi contraseña
+    var passCard = document.createElement('div');
+    passCard.className = 'profile-card';
+
+    var title = document.createElement('h4');
+    title.className = 'profile-card__title';
+    title.textContent = 'Cambiar mi Contraseña';
+
+    var desc = document.createElement('p');
+    desc.className = 'profile-card__desc';
+    desc.textContent = 'Usa al menos 8 caracteres. Al cambiarla, cualquier otra sesión abierta en otros dispositivos se cerrará automáticamente.';
+
+    var alertBox = document.createElement('div');
+    alertBox.className = 'profile-alert';
+    alertBox.setAttribute('hidden', '');
+
+    var form = document.createElement('form');
+
+    var curField = createPasswordFieldNode({
+      id: 'secCurrentPass',
+      placeholder: 'Tu contraseña actual',
+      autocomplete: 'current-password',
+      minLength: 1
+    });
+    var newField = createPasswordFieldNode({
+      id: 'secNewPass',
+      placeholder: 'Mínimo 8 caracteres',
+      autocomplete: 'new-password',
+      minLength: 8
+    });
+    var confField = createPasswordFieldNode({
+      id: 'secConfirmPass',
+      placeholder: 'Repite la nueva contraseña',
+      autocomplete: 'new-password',
+      minLength: 8
+    });
+
+    function addFieldGroup(labelText, fieldObj) {
+      var grp = document.createElement('div');
+      grp.className = 'form-group';
+      var lbl = document.createElement('label');
+      lbl.className = 'form-label';
+      lbl.setAttribute('for', fieldObj.input.id);
+      lbl.textContent = labelText;
+      grp.appendChild(lbl);
+      grp.appendChild(fieldObj.wrap);
+      form.appendChild(grp);
+    }
+
+    addFieldGroup('Contraseña actual', curField);
+    addFieldGroup('Nueva contraseña', newField);
+    addFieldGroup('Confirmar nueva contraseña', confField);
+
+    var actions = document.createElement('div');
+    actions.className = 'form-actions';
+    var submitBtn = document.createElement('button');
+    submitBtn.type = 'submit';
+    submitBtn.className = 'btn btn--primary';
+    submitBtn.textContent = 'Actualizar contraseña';
+    actions.appendChild(submitBtn);
+    form.appendChild(actions);
+
+    form.addEventListener('submit', function (e) {
+      e.preventDefault();
+      hideAllPasswords(form);
+      clearInlineAlert(alertBox);
+
+      var actual  = curField.input.value;
+      var nueva   = newField.input.value;
+      var confirmPass = confField.input.value;
+
+      if (!actual) {
+        setInlineAlert(alertBox, 'error', 'Ingresa tu contraseña actual.');
+        return;
+      }
+      if (nueva.length < 8 || nueva.length > 72) {
+        setInlineAlert(alertBox, 'error', 'La nueva contraseña debe tener entre 8 y 72 caracteres.');
+        return;
+      }
+      if (nueva !== confirmPass) {
+        setInlineAlert(alertBox, 'error', 'La nueva contraseña y su confirmación no coinciden.');
+        return;
+      }
+      if (nueva === actual) {
+        setInlineAlert(alertBox, 'error', 'La nueva contraseña debe ser distinta a la actual.');
+        return;
+      }
+
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Actualizando...';
+
+      authFetch('/api/auth/mi-password', {
+        method: 'PUT',
+        allowPassword401: true,
+        body: JSON.stringify({ passwordActual: actual, nuevaPassword: nueva })
+      })
+        .then(function (res) {
+          return res.json().catch(function () { return {}; }).then(function (d) { return { ok: res.ok, data: d }; });
+        })
+        .then(function (result) {
+          submitBtn.disabled = false;
+          submitBtn.textContent = 'Actualizar contraseña';
+          if (!result.ok) {
+            setInlineAlert(alertBox, 'error', result.data.error || 'No se pudo cambiar la contraseña.');
+            return;
+          }
+          if (result.data.token) {
+            AUTH_TOKEN = result.data.token;
+          }
+          setCurrentUser(result.data.usuario);
+          persistAuthUser();
+          curField.input.value = '';
+          newField.input.value = '';
+          confField.input.value = '';
+          setInlineAlert(alertBox, 'success', 'Contraseña actualizada con éxito. Tus demás sesiones fueron cerradas.');
+          showToast('Contraseña actualizada');
+        })
+        .catch(function () {
+          submitBtn.disabled = false;
+          submitBtn.textContent = 'Actualizar contraseña';
+          setInlineAlert(alertBox, 'error', 'Error de conexión al cambiar la contraseña.');
+        });
+    });
+
+    passCard.appendChild(title);
+    passCard.appendChild(desc);
+    passCard.appendChild(alertBox);
+    passCard.appendChild(form);
+
+    // Tarjeta derecha: Sesiones en otros dispositivos
+    var sessCard = document.createElement('div');
+    sessCard.className = 'profile-card';
+
+    var sessTitle = document.createElement('h4');
+    sessTitle.className = 'profile-card__title';
+    sessTitle.textContent = 'Sesiones Activas';
+
+    var sessDesc = document.createElement('p');
+    sessDesc.className = 'profile-card__desc';
+    sessDesc.textContent = 'Si iniciaste sesión en otro computador o celular y olvidaste cerrar sesión, puedes invalidar todos los accesos anteriores con un clic sin salir de este navegador.';
+
+    var sessAlert = document.createElement('div');
+    sessAlert.className = 'profile-alert';
+    sessAlert.setAttribute('hidden', '');
+
+    var revokeBtn = document.createElement('button');
+    revokeBtn.type = 'button';
+    revokeBtn.className = 'btn btn--warning btn--full';
+    revokeBtn.textContent = 'Cerrar sesión en otros dispositivos';
+
+    revokeBtn.addEventListener('click', function () {
+      clearInlineAlert(sessAlert);
+      revokeBtn.disabled = true;
+      revokeBtn.textContent = 'Cerrando sesiones...';
+
+      authFetch('/api/auth/cerrar-otras-sesiones', { method: 'POST' })
+        .then(function (res) {
+          return res.json().catch(function () { return {}; }).then(function (d) { return { ok: res.ok, data: d }; });
+        })
+        .then(function (result) {
+          revokeBtn.disabled = false;
+          revokeBtn.textContent = 'Cerrar sesión en otros dispositivos';
+          if (!result.ok) {
+            setInlineAlert(sessAlert, 'error', result.data.error || 'No se pudieron cerrar las demás sesiones.');
+            return;
+          }
+          if (result.data.token) {
+            AUTH_TOKEN = result.data.token;
+          }
+          setCurrentUser(result.data.usuario);
+          persistAuthUser();
+          setInlineAlert(sessAlert, 'success', 'Listo: solo esta sesión permanece activa.');
+          showToast('Otras sesiones cerradas');
+        })
+        .catch(function () {
+          revokeBtn.disabled = false;
+          revokeBtn.textContent = 'Cerrar sesión en otros dispositivos';
+          setInlineAlert(sessAlert, 'error', 'Error de conexión.');
+        });
+    });
+
+    sessCard.appendChild(sessTitle);
+    sessCard.appendChild(sessDesc);
+    sessCard.appendChild(sessAlert);
+    sessCard.appendChild(revokeBtn);
+
+    grid.appendChild(passCard);
+    grid.appendChild(sessCard);
+    return grid;
+  }
+
+  function buildProfileDataTab() {
+    var wrap = document.createElement('div');
+
+    var incomeCount = 0;
+    var expenseCount = 0;
+    var monthsMap = {};
+    state.transactions.forEach(function (tx) {
+      if (tx.type === 'income') incomeCount++;
+      else expenseCount++;
+      if (tx.date) monthsMap[tx.date.substring(0, 7)] = true;
+    });
+    Object.keys(state.initialBalances || {}).forEach(function (m) {
+      if (state.initialBalances[m] > 0) monthsMap[m] = true;
+    });
+
+    var statsGrid = document.createElement('div');
+    statsGrid.className = 'profile-stats-grid';
+
+    [
+      { label: 'Ingresos', value: incomeCount },
+      { label: 'Gastos', value: expenseCount },
+      { label: 'Categorías', value: state.incomeCategories.length + state.expenseCategories.length },
+      { label: 'Meses con datos', value: Object.keys(monthsMap).length }
+    ].forEach(function (st) {
+      var card = document.createElement('div');
+      card.className = 'profile-stat';
+      var lbl = document.createElement('span');
+      lbl.className = 'profile-stat__label';
+      lbl.textContent = st.label;
+      var val = document.createElement('span');
+      val.className = 'profile-stat__value';
+      val.textContent = String(st.value);
+      card.appendChild(lbl);
+      card.appendChild(val);
+      statsGrid.appendChild(card);
+    });
+
+    var exportGrid = document.createElement('div');
+    exportGrid.className = 'profile-export-grid';
+
+    // Exportar CSV
+    var csvCard = document.createElement('div');
+    csvCard.className = 'profile-card';
+    var csvTitle = document.createElement('h4');
+    csvTitle.className = 'profile-card__title';
+    csvTitle.textContent = 'Exportar a Excel (CSV)';
+    var csvDesc = document.createElement('p');
+    csvDesc.className = 'profile-card__desc';
+    csvDesc.textContent = 'Descarga todos tus ingresos y gastos en una planilla lista para abrir en Microsoft Excel o Google Sheets.';
+    var csvBtn = document.createElement('button');
+    csvBtn.type = 'button';
+    csvBtn.className = 'btn btn--cyan';
+    csvBtn.textContent = 'Descargar movimientos (.csv)';
+    csvBtn.addEventListener('click', exportTransactionsCSV);
+    csvCard.appendChild(csvTitle);
+    csvCard.appendChild(csvDesc);
+    csvCard.appendChild(csvBtn);
+
+    // Exportar JSON
+    var jsonCard = document.createElement('div');
+    jsonCard.className = 'profile-card';
+    var jsonTitle = document.createElement('h4');
+    jsonTitle.className = 'profile-card__title';
+    jsonTitle.textContent = 'Respaldo Completo (JSON)';
+    var jsonDesc = document.createElement('p');
+    jsonDesc.className = 'profile-card__desc';
+    jsonDesc.textContent = 'Guarda una copia completa de tus transacciones, categorías y saldos iniciales en tu computador.';
+    var jsonBtn = document.createElement('button');
+    jsonBtn.type = 'button';
+    jsonBtn.className = 'btn btn--purple';
+    jsonBtn.textContent = 'Descargar respaldo (.json)';
+    jsonBtn.addEventListener('click', exportBackupJSON);
+    jsonCard.appendChild(jsonTitle);
+    jsonCard.appendChild(jsonDesc);
+    jsonCard.appendChild(jsonBtn);
+
+    exportGrid.appendChild(csvCard);
+    exportGrid.appendChild(jsonCard);
+
+    wrap.appendChild(statsGrid);
+    wrap.appendChild(exportGrid);
+    return wrap;
+  }
+
+  function buildAdminUsersTab(switchTab) {
+    var wrap = document.createElement('div');
+
+    var subpanelHost = document.createElement('div');
+    var toolbar = document.createElement('div');
+    toolbar.className = 'admin-toolbar';
+
+    var searchInput = document.createElement('input');
+    searchInput.className = 'form-input admin-search';
+    searchInput.type = 'search';
+    searchInput.placeholder = 'Buscar usuario por nombre o correo...';
+    searchInput.autocomplete = 'off';
+
+    var filters = document.createElement('div');
+    filters.className = 'admin-filters';
+    var currentFilter = 'all';
+    var filterButtons = {};
+
+    [
+      { id: 'all', label: 'Todos' },
+      { id: 'active', label: 'Activos' },
+      { id: 'inactive', label: 'Desactivados' }
+    ].forEach(function (f) {
+      var fBtn = document.createElement('button');
+      fBtn.type = 'button';
+      fBtn.className = 'admin-filter-btn' + (f.id === 'all' ? ' admin-filter-btn--active' : '');
+      fBtn.textContent = f.label;
+      fBtn.addEventListener('click', function () {
+        currentFilter = f.id;
+        Object.keys(filterButtons).forEach(function (k) {
+          filterButtons[k].classList.toggle('admin-filter-btn--active', k === f.id);
+        });
+        renderUsersTable();
+      });
+      filterButtons[f.id] = fBtn;
+      filters.appendChild(fBtn);
+    });
+
+    toolbar.appendChild(searchInput);
+    toolbar.appendChild(filters);
+
+    var tableHost = document.createElement('div');
+
+    wrap.appendChild(subpanelHost);
+    wrap.appendChild(toolbar);
+    wrap.appendChild(tableHost);
+
+    searchInput.addEventListener('input', renderUsersTable);
+
+    function clearSubpanel() {
+      hideAllPasswords(subpanelHost);
+      while (subpanelHost.firstChild) subpanelHost.removeChild(subpanelHost.firstChild);
+    }
+
+    function openEditUserSubpanel(user) {
+      clearSubpanel();
+      var panel = document.createElement('div');
+      panel.className = 'admin-subpanel';
+
+      var hdr = document.createElement('div');
+      hdr.className = 'admin-subpanel__header';
+      var title = document.createElement('h4');
+      title.className = 'admin-subpanel__title';
+      title.textContent = 'Editar usuario: ' + user.nombre;
+      var closeBtn = document.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.className = 'btn btn--sm btn--ghost';
+      closeBtn.textContent = 'Cerrar';
+      closeBtn.addEventListener('click', clearSubpanel);
+      hdr.appendChild(title);
+      hdr.appendChild(closeBtn);
+
+      var alertEl = document.createElement('div');
+      alertEl.className = 'profile-alert';
+      alertEl.setAttribute('hidden', '');
+
+      var form = document.createElement('form');
+      var grid = document.createElement('div');
+      grid.className = 'admin-subpanel__grid';
+
+      var gName = document.createElement('div');
+      gName.className = 'form-group';
+      var lName = document.createElement('label');
+      lName.className = 'form-label';
+      lName.setAttribute('for', 'adminEditName');
+      lName.textContent = 'Nombre';
+      var iName = document.createElement('input');
+      iName.className = 'form-input';
+      iName.id = 'adminEditName';
+      iName.type = 'text';
+      iName.value = user.nombre || '';
+      iName.minLength = 2;
+      iName.maxLength = 50;
+      iName.required = true;
+      gName.appendChild(lName);
+      gName.appendChild(iName);
+
+      var gEmail = document.createElement('div');
+      gEmail.className = 'form-group';
+      var lEmail = document.createElement('label');
+      lEmail.className = 'form-label';
+      lEmail.setAttribute('for', 'adminEditEmail');
+      lEmail.textContent = 'Correo electrónico';
+      var iEmail = document.createElement('input');
+      iEmail.className = 'form-input';
+      iEmail.id = 'adminEditEmail';
+      iEmail.type = 'email';
+      iEmail.value = user.email || '';
+      iEmail.maxLength = 254;
+      iEmail.required = true;
+      gEmail.appendChild(lEmail);
+      gEmail.appendChild(iEmail);
+
+      grid.appendChild(gName);
+      grid.appendChild(gEmail);
+
+      var actions = document.createElement('div');
+      actions.className = 'form-actions';
+      var cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'btn btn--ghost';
+      cancelBtn.textContent = 'Cancelar';
+      cancelBtn.addEventListener('click', clearSubpanel);
+      var saveBtn = document.createElement('button');
+      saveBtn.type = 'submit';
+      saveBtn.className = 'btn btn--primary';
+      saveBtn.textContent = 'Guardar cambios';
+      actions.appendChild(cancelBtn);
+      actions.appendChild(saveBtn);
+
+      form.appendChild(grid);
+      form.appendChild(actions);
+
+      form.addEventListener('submit', function (e) {
+        e.preventDefault();
+        clearInlineAlert(alertEl);
+        var nuevoNombre = iName.value.trim();
+        var nuevoEmail  = iEmail.value.trim().toLowerCase();
+
+        if (nuevoNombre.length < 2 || nuevoNombre.length > 50 || !VALID_NAME_REGEX.test(nuevoNombre)) {
+          setInlineAlert(alertEl, 'error', 'El nombre debe tener entre 2 y 50 caracteres válidos.');
           return;
         }
 
-        var rowsHtml = '';
-        users.forEach(function (u) {
-          var dateStr = u.createdAt ? new Date(u.createdAt).toLocaleDateString('es-CL') : '—';
-          var isSelf = u.email === CURRENT_USER_EMAIL;
-          var isAdmin = u.rol === 'admin';
-          
-          var badgeClass = isAdmin ? 'admin-badge--admin' : 'admin-badge--user';
-          var badgeLabel = isAdmin ? 'Admin' : 'Usuario';
+        saveBtn.disabled = true;
+        saveBtn.textContent = 'Guardando...';
 
-          var actionBtn = '';
-          if (!isSelf && !isAdmin) {
-            actionBtn = '<button class="btn btn--sm btn--danger" data-action="deleteUser" data-id="' + sanitizeString(u._id) + '" data-email="' + sanitizeString(u.email) + '">Eliminar</button>';
-          } else if (isSelf) {
-            actionBtn = '<span style="color:var(--text-muted);font-size:0.78rem;">(Tú)</span>';
-          } else {
-            actionBtn = '<span style="color:var(--text-muted);font-size:0.78rem;">—</span>';
-          }
-
-          rowsHtml +=
-            '<tr>' +
-              '<td><strong>' + sanitizeString(u.nombre) + '</strong></td>' +
-              '<td>' + sanitizeString(u.email) + '</td>' +
-              '<td><span class="admin-badge ' + badgeClass + '">' + badgeLabel + '</span></td>' +
-              '<td>' + dateStr + '</td>' +
-              '<td style="text-align:center;">' + (u.txCount || 0) + '</td>' +
-              '<td style="text-align:right;">' + actionBtn + '</td>' +
-            '</tr>';
-        });
-
-        container.innerHTML =
-          '<p style="color:var(--text-muted);font-size:0.82rem;margin-bottom:12px">Usuarios registrados en el sistema:</p>' +
-          '<div style="overflow-x:auto;">' +
-            '<table class="admin-user-table">' +
-              '<thead>' +
-                '<tr>' +
-                  '<th>Nombre</th>' +
-                  '<th>Email</th>' +
-                  '<th>Rol</th>' +
-                  '<th>Registro</th>' +
-                  '<th style="text-align:center;">Registros</th>' +
-                  '<th style="text-align:right;">Acción</th>' +
-                '</tr>' +
-              '</thead>' +
-              '<tbody>' + rowsHtml + '</tbody>' +
-            '</table>' +
-          '</div>';
-
-        container.querySelectorAll('[data-action="deleteUser"]').forEach(function (btn) {
-          btn.addEventListener('click', function () {
-            var userId = this.getAttribute('data-id');
-            var userEmail = this.getAttribute('data-email');
-            if (confirm('¿Estás seguro de que deseas eliminar al usuario "' + userEmail + '" y TODOS sus registros? Esta acción no se puede deshacer.')) {
-              deleteUserByAdmin(userId, userEmail);
+        authFetch('/api/admin/usuarios/' + user._id, {
+          method: 'PUT',
+          body: JSON.stringify({ nombre: nuevoNombre, email: nuevoEmail })
+        })
+          .then(function (res) {
+            return res.json().catch(function () { return {}; }).then(function (d) { return { ok: res.ok, data: d }; });
+          })
+          .then(function (result) {
+            saveBtn.disabled = false;
+            saveBtn.textContent = 'Guardar cambios';
+            if (!result.ok) {
+              setInlineAlert(alertEl, 'error', result.data.error || 'No se pudo actualizar el usuario.');
+              return;
             }
+            if (result.data.token) {
+              AUTH_TOKEN = result.data.token;
+              setCurrentUser(result.data.usuario);
+              persistAuthUser();
+              updateHeaderUserUI();
+            }
+            showToast('Usuario actualizado correctamente');
+            clearSubpanel();
+            loadAdminUsers();
+          })
+          .catch(function () {
+            saveBtn.disabled = false;
+            saveBtn.textContent = 'Guardar cambios';
+            setInlineAlert(alertEl, 'error', 'Error de conexión al guardar.');
           });
-        });
-      })
-      .catch(function (err) {
-        console.error('[Admin] Error al cargar usuarios:', err.message);
-        container.innerHTML = '<p style="color:#f87171;text-align:center;padding:20px">Error al cargar la lista de usuarios.</p>';
       });
+
+      panel.appendChild(hdr);
+      panel.appendChild(alertEl);
+      panel.appendChild(form);
+      subpanelHost.appendChild(panel);
+      iEmail.focus();
+    }
+
+    function openChangePasswordSubpanel(user) {
+      clearSubpanel();
+      var panel = document.createElement('div');
+      panel.className = 'admin-subpanel';
+
+      var hdr = document.createElement('div');
+      hdr.className = 'admin-subpanel__header';
+      var title = document.createElement('h4');
+      title.className = 'admin-subpanel__title';
+      title.textContent = 'Cambiar contraseña de: ' + user.email;
+      var closeBtn = document.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.className = 'btn btn--sm btn--ghost';
+      closeBtn.textContent = 'Cerrar';
+      closeBtn.addEventListener('click', clearSubpanel);
+      hdr.appendChild(title);
+      hdr.appendChild(closeBtn);
+
+      var alertEl = document.createElement('div');
+      alertEl.className = 'profile-alert';
+      alertEl.setAttribute('hidden', '');
+
+      var form = document.createElement('form');
+      var grid = document.createElement('div');
+      grid.className = 'admin-subpanel__grid';
+
+      var fNew = createPasswordFieldNode({
+        id: 'adminNewPass',
+        placeholder: 'Mínimo 8 caracteres',
+        autocomplete: 'new-password',
+        minLength: 8
+      });
+      var fConf = createPasswordFieldNode({
+        id: 'adminConfPass',
+        placeholder: 'Confirmar contraseña',
+        autocomplete: 'new-password',
+        minLength: 8
+      });
+
+      var g1 = document.createElement('div');
+      g1.className = 'form-group';
+      var l1 = document.createElement('label');
+      l1.className = 'form-label';
+      l1.setAttribute('for', fNew.input.id);
+      l1.textContent = 'Nueva contraseña';
+      g1.appendChild(l1);
+      g1.appendChild(fNew.wrap);
+
+      var g2 = document.createElement('div');
+      g2.className = 'form-group';
+      var l2 = document.createElement('label');
+      l2.className = 'form-label';
+      l2.setAttribute('for', fConf.input.id);
+      l2.textContent = 'Confirmar contraseña';
+      g2.appendChild(l2);
+      g2.appendChild(fConf.wrap);
+
+      grid.appendChild(g1);
+      grid.appendChild(g2);
+
+      var checkLabel = document.createElement('label');
+      checkLabel.className = 'profile-checkbox';
+      var checkInput = document.createElement('input');
+      checkInput.type = 'checkbox';
+      checkInput.checked = true;
+      var checkText = document.createElement('span');
+      checkText.textContent = 'Obligar al usuario a elegir una contraseña nueva en su próximo ingreso';
+      checkLabel.appendChild(checkInput);
+      checkLabel.appendChild(checkText);
+
+      var actions = document.createElement('div');
+      actions.className = 'form-actions';
+      var cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'btn btn--ghost';
+      cancelBtn.textContent = 'Cancelar';
+      cancelBtn.addEventListener('click', clearSubpanel);
+      var saveBtn = document.createElement('button');
+      saveBtn.type = 'submit';
+      saveBtn.className = 'btn btn--primary';
+      saveBtn.textContent = 'Cambiar contraseña';
+      actions.appendChild(cancelBtn);
+      actions.appendChild(saveBtn);
+
+      form.appendChild(grid);
+      form.appendChild(checkLabel);
+      form.appendChild(actions);
+
+      form.addEventListener('submit', function (e) {
+        e.preventDefault();
+        hideAllPasswords(form);
+        clearInlineAlert(alertEl);
+
+        var p1 = fNew.input.value;
+        var p2 = fConf.input.value;
+        if (p1.length < 8 || p1.length > 72) {
+          setInlineAlert(alertEl, 'error', 'La contraseña debe tener entre 8 y 72 caracteres.');
+          return;
+        }
+        if (p1 !== p2) {
+          setInlineAlert(alertEl, 'error', 'Las contraseñas no coinciden.');
+          return;
+        }
+
+        saveBtn.disabled = true;
+        saveBtn.textContent = 'Actualizando...';
+
+        authFetch('/api/admin/usuarios/' + user._id + '/password', {
+          method: 'PUT',
+          allowPassword401: true,
+          body: JSON.stringify({ nuevaPassword: p1, forzarCambio: Boolean(checkInput.checked) })
+        })
+          .then(function (res) {
+            return res.json().catch(function () { return {}; }).then(function (d) { return { ok: res.ok, data: d }; });
+          })
+          .then(function (result) {
+            saveBtn.disabled = false;
+            saveBtn.textContent = 'Cambiar contraseña';
+            if (!result.ok) {
+              setInlineAlert(alertEl, 'error', result.data.error || 'No se pudo cambiar la contraseña.');
+              return;
+            }
+            showToast('Contraseña actualizada para ' + user.email);
+            clearSubpanel();
+            loadAdminUsers();
+          })
+          .catch(function () {
+            saveBtn.disabled = false;
+            saveBtn.textContent = 'Cambiar contraseña';
+            setInlineAlert(alertEl, 'error', 'Error de conexión.');
+          });
+      });
+
+      panel.appendChild(hdr);
+      panel.appendChild(alertEl);
+      panel.appendChild(form);
+      subpanelHost.appendChild(panel);
+      bindPasswordHoldReveal(panel);
+      fNew.input.focus();
+    }
+
+    function toggleUserStatus(user) {
+      var nuevoEstado = !user.activo;
+      var msg = nuevoEstado
+        ? '¿Activar nuevamente la cuenta de "' + user.email + '"?'
+        : '¿Desactivar la cuenta de "' + user.email + '"? Se cerrará su sesión de inmediato pero sus datos se conservarán.';
+      if (!confirm(msg)) return;
+
+      authFetch('/api/admin/usuarios/' + user._id + '/estado', {
+        method: 'PATCH',
+        body: JSON.stringify({ activo: nuevoEstado })
+      })
+        .then(function (res) {
+          return res.json().catch(function () { return {}; }).then(function (d) { return { ok: res.ok, data: d }; });
+        })
+        .then(function (result) {
+          if (!result.ok) {
+            showToast(result.data.error || 'No se pudo actualizar el estado');
+            return;
+          }
+          showToast(nuevoEstado ? 'Cuenta activada' : 'Cuenta desactivada');
+          loadAdminUsers();
+        })
+        .catch(function () {
+          showToast('Error al cambiar el estado de la cuenta');
+        });
+    }
+
+    function deleteUser(user) {
+      if (!confirm('¿Estás seguro de eliminar al usuario "' + user.email + '" y TODOS sus registros? Esta acción no se puede deshacer.')) {
+        return;
+      }
+      authFetch('/api/admin/usuarios/' + user._id, { method: 'DELETE' })
+        .then(function (res) {
+          return res.json().catch(function () { return {}; }).then(function (d) { return { ok: res.ok, data: d }; });
+        })
+        .then(function (result) {
+          if (!result.ok) {
+            showToast(result.data.error || 'No se pudo eliminar el usuario');
+            return;
+          }
+          showToast('Usuario ' + user.email + ' eliminado');
+          loadAdminUsers();
+        })
+        .catch(function () {
+          showToast('Error al eliminar usuario');
+        });
+    }
+
+    function renderUsersTable() {
+      while (tableHost.firstChild) tableHost.removeChild(tableHost.firstChild);
+
+      var q = searchInput.value.trim().toLowerCase();
+      var filtered = ADMIN_USERS_CACHE.filter(function (u) {
+        if (currentFilter === 'active' && u.activo === false) return false;
+        if (currentFilter === 'inactive' && u.activo !== false) return false;
+        if (q) {
+          var haystack = ((u.nombre || '') + ' ' + (u.email || '')).toLowerCase();
+          if (haystack.indexOf(q) === -1) return false;
+        }
+        return true;
+      });
+
+      if (filtered.length === 0) {
+        var empty = document.createElement('p');
+        empty.className = 'tx-group__empty';
+        empty.textContent = 'No se encontraron usuarios con ese criterio.';
+        tableHost.appendChild(empty);
+        return;
+      }
+
+      var tableWrap = document.createElement('div');
+      tableWrap.className = 'admin-table-wrap';
+
+      var table = document.createElement('table');
+      table.className = 'admin-user-table';
+
+      var thead = document.createElement('thead');
+      var hRow = document.createElement('tr');
+      ['Usuario', 'Rol', 'Estado', 'Registro', 'Mov.', 'Acciones'].forEach(function (col, idx) {
+        var th = document.createElement('th');
+        th.textContent = col;
+        if (idx === 4) th.style.textAlign = 'center';
+        if (idx === 5) th.style.textAlign = 'right';
+        hRow.appendChild(th);
+      });
+      thead.appendChild(hRow);
+      table.appendChild(thead);
+
+      var tbody = document.createElement('tbody');
+      filtered.forEach(function (u) {
+        var tr = document.createElement('tr');
+        var isSelf = u.email === CURRENT_USER.email;
+        var isUserAdmin = u.rol === 'admin';
+        var isActive = u.activo !== false;
+
+        // Col 1: Usuario (avatar + nombre + email)
+        var tdUser = document.createElement('td');
+        var cell = document.createElement('div');
+        cell.className = 'admin-user-cell';
+        var av = document.createElement('div');
+        av.className = 'admin-user-avatar';
+        renderAvatarElement(av, u.fotoPerfil, u.nombre);
+        var meta = document.createElement('div');
+        meta.className = 'admin-user-meta';
+        var nm = document.createElement('span');
+        nm.className = 'admin-user-name';
+        nm.textContent = u.nombre + (isSelf ? ' (Tú)' : '');
+        var em = document.createElement('span');
+        em.className = 'admin-user-email';
+        em.textContent = u.email;
+        meta.appendChild(nm);
+        meta.appendChild(em);
+        cell.appendChild(av);
+        cell.appendChild(meta);
+        tdUser.appendChild(cell);
+
+        // Col 2: Rol
+        var tdRol = document.createElement('td');
+        var rolBadge = document.createElement('span');
+        rolBadge.className = 'admin-badge ' + (isUserAdmin ? 'admin-badge--admin' : 'admin-badge--user');
+        rolBadge.textContent = isUserAdmin ? 'Admin' : 'Usuario';
+        tdRol.appendChild(rolBadge);
+
+        // Col 3: Estado
+        var tdEstado = document.createElement('td');
+        var estBadge = document.createElement('span');
+        estBadge.className = 'admin-badge ' + (isActive ? 'admin-badge--active' : 'admin-badge--inactive');
+        estBadge.textContent = isActive ? 'Activa' : 'Desactivada';
+        tdEstado.appendChild(estBadge);
+        if (u.debeCambiarPassword) {
+          var forceBadge = document.createElement('span');
+          forceBadge.className = 'admin-badge admin-badge--force';
+          forceBadge.textContent = 'Cambio clave';
+          tdEstado.appendChild(forceBadge);
+        }
+
+        // Col 4: Registro
+        var tdDate = document.createElement('td');
+        tdDate.textContent = u.createdAt ? new Date(u.createdAt).toLocaleDateString('es-CL') : '—';
+
+        // Col 5: Registros
+        var tdCount = document.createElement('td');
+        tdCount.style.textAlign = 'center';
+        tdCount.textContent = String(u.txCount || 0);
+
+        // Col 6: Acciones
+        var tdActions = document.createElement('td');
+        var actWrap = document.createElement('div');
+        actWrap.className = 'admin-actions-cell';
+
+        if (isSelf) {
+          var selfEditBtn = document.createElement('button');
+          selfEditBtn.type = 'button';
+          selfEditBtn.className = 'btn btn--sm btn--cyan';
+          selfEditBtn.textContent = 'Editar correo';
+          selfEditBtn.addEventListener('click', function () { openEditUserSubpanel(u); });
+
+          var selfPassBtn = document.createElement('button');
+          selfPassBtn.type = 'button';
+          selfPassBtn.className = 'btn btn--sm btn--purple';
+          selfPassBtn.textContent = 'Mi clave';
+          selfPassBtn.addEventListener('click', function () { switchTab('seguridad'); });
+
+          actWrap.appendChild(selfEditBtn);
+          actWrap.appendChild(selfPassBtn);
+        } else if (!isUserAdmin) {
+          var editBtn = document.createElement('button');
+          editBtn.type = 'button';
+          editBtn.className = 'btn btn--sm btn--cyan';
+          editBtn.textContent = 'Editar';
+          editBtn.addEventListener('click', function () { openEditUserSubpanel(u); });
+
+          var passBtn = document.createElement('button');
+          passBtn.type = 'button';
+          passBtn.className = 'btn btn--sm btn--purple';
+          passBtn.textContent = 'Clave';
+          passBtn.addEventListener('click', function () { openChangePasswordSubpanel(u); });
+
+          var toggleBtn = document.createElement('button');
+          toggleBtn.type = 'button';
+          toggleBtn.className = 'btn btn--sm ' + (isActive ? 'btn--warning' : 'btn--green');
+          toggleBtn.textContent = isActive ? 'Desactivar' : 'Activar';
+          toggleBtn.addEventListener('click', function () { toggleUserStatus(u); });
+
+          var delBtn = document.createElement('button');
+          delBtn.type = 'button';
+          delBtn.className = 'btn btn--sm btn--outline-danger';
+          delBtn.textContent = 'Eliminar';
+          delBtn.addEventListener('click', function () { deleteUser(u); });
+
+          actWrap.appendChild(editBtn);
+          actWrap.appendChild(passBtn);
+          actWrap.appendChild(toggleBtn);
+          actWrap.appendChild(delBtn);
+        } else {
+          var prot = document.createElement('span');
+          prot.className = 'profile-hint';
+          prot.textContent = 'Protegido';
+          actWrap.appendChild(prot);
+        }
+
+        tdActions.appendChild(actWrap);
+
+        tr.appendChild(tdUser);
+        tr.appendChild(tdRol);
+        tr.appendChild(tdEstado);
+        tr.appendChild(tdDate);
+        tr.appendChild(tdCount);
+        tr.appendChild(tdActions);
+        tbody.appendChild(tr);
+      });
+
+      table.appendChild(tbody);
+      tableWrap.appendChild(table);
+      tableHost.appendChild(tableWrap);
+    }
+
+    function loadAdminUsers() {
+      while (tableHost.firstChild) tableHost.removeChild(tableHost.firstChild);
+      var loading = document.createElement('p');
+      loading.className = 'tx-group__empty';
+      loading.textContent = 'Cargando usuarios...';
+      tableHost.appendChild(loading);
+
+      authFetch('/api/admin/usuarios')
+        .then(function (res) {
+          if (!res.ok) throw new Error('Error ' + res.status);
+          return res.json();
+        })
+        .then(function (users) {
+          ADMIN_USERS_CACHE = Array.isArray(users) ? users : [];
+          renderUsersTable();
+        })
+        .catch(function (err) {
+          console.error('[Admin] Error al cargar usuarios:', err.message);
+          while (tableHost.firstChild) tableHost.removeChild(tableHost.firstChild);
+          var errP = document.createElement('p');
+          errP.className = 'profile-alert profile-alert--error';
+          errP.textContent = 'Error al cargar la lista de usuarios.';
+          tableHost.appendChild(errP);
+        });
+    }
+
+    loadAdminUsers();
+    return wrap;
   }
 
-  function deleteUserByAdmin(userId, userEmail) {
-    authFetch('/api/admin/usuarios/' + userId, { method: 'DELETE' })
-      .then(function (res) {
-        if (!res.ok) throw new Error('Error ' + res.status);
-        return res.json();
+  /**
+   * Modal obligatorio cuando una cuenta tiene debeCambiarPassword = true
+   * (ej. contraseña asignada por administrador). Bloquea el cierre hasta completarlo.
+   */
+  function openForcedPasswordChangeModal() {
+    var box = document.createElement('div');
+
+    var intro = document.createElement('p');
+    intro.className = 'profile-card__desc';
+    intro.textContent = 'Por seguridad, debes establecer una contraseña nueva antes de acceder a tu billetera.';
+
+    var alertEl = document.createElement('div');
+    alertEl.className = 'profile-alert';
+    alertEl.setAttribute('hidden', '');
+
+    var form = document.createElement('form');
+
+    var curF = createPasswordFieldNode({
+      id: 'forceCurPass',
+      placeholder: 'Contraseña temporal o actual',
+      autocomplete: 'current-password',
+      minLength: 1
+    });
+    var newF = createPasswordFieldNode({
+      id: 'forceNewPass',
+      placeholder: 'Nueva contraseña (mín. 8 caracteres)',
+      autocomplete: 'new-password',
+      minLength: 8
+    });
+    var confF = createPasswordFieldNode({
+      id: 'forceConfPass',
+      placeholder: 'Confirmar nueva contraseña',
+      autocomplete: 'new-password',
+      minLength: 8
+    });
+
+    function addGrp(lblText, field) {
+      var g = document.createElement('div');
+      g.className = 'form-group';
+      var l = document.createElement('label');
+      l.className = 'form-label';
+      l.setAttribute('for', field.input.id);
+      l.textContent = lblText;
+      g.appendChild(l);
+      g.appendChild(field.wrap);
+      form.appendChild(g);
+    }
+
+    addGrp('Contraseña con la que ingresaste', curF);
+    addGrp('Nueva contraseña', newF);
+    addGrp('Confirmar nueva contraseña', confF);
+
+    var actions = document.createElement('div');
+    actions.className = 'form-actions';
+    var outBtn = document.createElement('button');
+    outBtn.type = 'button';
+    outBtn.className = 'btn btn--ghost';
+    outBtn.textContent = 'Cerrar sesión';
+    outBtn.addEventListener('click', logout);
+
+    var saveBtn = document.createElement('button');
+    saveBtn.type = 'submit';
+    saveBtn.className = 'btn btn--primary';
+    saveBtn.textContent = 'Guardar y entrar';
+
+    actions.appendChild(outBtn);
+    actions.appendChild(saveBtn);
+    form.appendChild(actions);
+
+    form.addEventListener('submit', function (e) {
+      e.preventDefault();
+      hideAllPasswords(form);
+      clearInlineAlert(alertEl);
+
+      var actual = curF.input.value;
+      var nueva  = newF.input.value;
+      var conf   = confF.input.value;
+
+      if (!actual) {
+        setInlineAlert(alertEl, 'error', 'Ingresa la contraseña con la que iniciaste sesión.');
+        return;
+      }
+      if (nueva.length < 8 || nueva.length > 72) {
+        setInlineAlert(alertEl, 'error', 'La nueva contraseña debe tener entre 8 y 72 caracteres.');
+        return;
+      }
+      if (nueva !== conf) {
+        setInlineAlert(alertEl, 'error', 'Las contraseñas no coinciden.');
+        return;
+      }
+      if (nueva === actual) {
+        setInlineAlert(alertEl, 'error', 'Debes elegir una contraseña distinta a la temporal.');
+        return;
+      }
+
+      saveBtn.disabled = true;
+      saveBtn.textContent = 'Guardando...';
+
+      authFetch('/api/auth/mi-password', {
+        method: 'PUT',
+        allowPassword401: true,
+        body: JSON.stringify({ passwordActual: actual, nuevaPassword: nueva })
       })
-      .then(function () {
-        showToast('Usuario ' + userEmail + ' eliminado');
-        fetchUsersList();
-      })
-      .catch(function (err) {
-        console.error('[Admin] Error al eliminar usuario:', err.message);
-        showToast('❌ Error al eliminar usuario');
-      });
+        .then(function (res) {
+          return res.json().catch(function () { return {}; }).then(function (d) { return { ok: res.ok, data: d }; });
+        })
+        .then(function (result) {
+          saveBtn.disabled = false;
+          saveBtn.textContent = 'Guardar y entrar';
+          if (!result.ok) {
+            setInlineAlert(alertEl, 'error', result.data.error || 'No se pudo actualizar la contraseña.');
+            return;
+          }
+          if (result.data.token) AUTH_TOKEN = result.data.token;
+          setCurrentUser(result.data.usuario);
+          persistAuthUser();
+          updateHeaderUserUI();
+          closeModal(true);
+          showToast('Contraseña actualizada. ¡Bienvenido!');
+          fetchEconomicIndicators();
+          initFromAPI();
+        })
+        .catch(function () {
+          saveBtn.disabled = false;
+          saveBtn.textContent = 'Guardar y entrar';
+          setInlineAlert(alertEl, 'error', 'Error de conexión al guardar.');
+        });
+    });
+
+    box.appendChild(intro);
+    box.appendChild(alertEl);
+    box.appendChild(form);
+    openModal('Cambio de Contraseña Obligatorio', box, { locked: true });
+    bindPasswordHoldReveal(box);
   }
 
   function logout() {
@@ -599,7 +2172,7 @@
         var data = JSON.parse(raw);
         if (data && data.token) {
           AUTH_TOKEN = data.token;
-          showApp(data.nombre, data.email, data.rol);
+          showApp(data);
           return true;
         }
       }
@@ -645,6 +2218,7 @@
     dom.manageIncomeCats = document.getElementById('manageIncomeCats');
     dom.manageExpenseCats = document.getElementById('manageExpenseCats');
     dom.modalOverlay = document.getElementById('modalOverlay');
+    dom.modalContent = document.getElementById('modalContent');
     dom.modalTitle = document.getElementById('modalTitle');
     dom.modalBody = document.getElementById('modalBody');
     dom.modalClose = document.getElementById('modalClose');
@@ -1276,7 +2850,7 @@
         monto:       amount,
         descripcion: description,
         mes:         state.selectedMonth,
-        fecha:       state.selectedMonth + '-15'
+        fecha:       buildDateForMonth(state.selectedMonth)
       };
 
       authFetch('/api/transacciones', {
@@ -1296,7 +2870,7 @@
             category:    tx.categoria,
             amount:      tx.monto,
             description: tx.descripcion || '',
-            date:        tx.mes + '-15'
+            date:        resolveTransactionDate(tx)
           });
           render();
           closeModal();
@@ -1527,9 +3101,25 @@
   // MODAL
   // ============================================================
 
-  function openModal(title, bodyHtml) {
+  function openModal(title, bodyContent, options) {
+    options = options || {};
+    MODAL_LOCKED = Boolean(options.locked);
     dom.modalTitle.textContent = title;
-    dom.modalBody.innerHTML = bodyHtml;
+
+    if (dom.modalContent) {
+      dom.modalContent.classList.toggle('modal--wide', Boolean(options.wide));
+      dom.modalContent.classList.toggle('modal--locked', MODAL_LOCKED);
+    }
+
+    while (dom.modalBody.firstChild) {
+      dom.modalBody.removeChild(dom.modalBody.firstChild);
+    }
+    if (typeof bodyContent === 'string') {
+      dom.modalBody.innerHTML = bodyContent;
+    } else if (bodyContent) {
+      dom.modalBody.appendChild(bodyContent);
+    }
+
     dom.modalOverlay.removeAttribute('hidden');
     // Trigger reflow for transition
     void dom.modalOverlay.offsetWidth;
@@ -1537,11 +3127,18 @@
     document.body.style.overflow = 'hidden';
   }
 
-  function closeModal() {
+  function closeModal(force) {
+    if (MODAL_LOCKED && !force) return;
+    hideAllPasswords(dom.modalBody);
+    MODAL_LOCKED = false;
     dom.modalOverlay.classList.remove('modal-overlay--open');
     document.body.style.overflow = '';
     setTimeout(function () {
       dom.modalOverlay.setAttribute('hidden', '');
+      if (dom.modalContent) {
+        dom.modalContent.classList.remove('modal--wide');
+        dom.modalContent.classList.remove('modal--locked');
+      }
     }, 250);
   }
 
@@ -1762,13 +3359,13 @@
     });
 
     // Modal close
-    dom.modalClose.addEventListener('click', closeModal);
+    dom.modalClose.addEventListener('click', function () { closeModal(false); });
     dom.modalOverlay.addEventListener('click', function (e) {
-      if (e.target === dom.modalOverlay) closeModal();
+      if (e.target === dom.modalOverlay) closeModal(false);
     });
     document.addEventListener('keydown', function (e) {
       if (e.key === 'Escape' && dom.modalOverlay.classList.contains('modal-overlay--open')) {
-        closeModal();
+        closeModal(false);
       }
     });
 
@@ -1868,17 +3465,42 @@
     function trackStep() {
       completedSteps += 1;
       if (progress) {
-        // 3 peticiones paralelas: 68% -> 77% -> 86% -> 95%
-        progress.advanceTo(68 + completedSteps * 9, 'Cargando tus finanzas...', 95);
+        // 4 pasos: /api/auth/me + 3 peticiones paralelas (68% -> 75% -> 82% -> 89% -> 96%)
+        progress.advanceTo(68 + completedSteps * 7, 'Cargando tus finanzas...', 96);
       }
     }
 
-    Promise.all([
-      authFetch('/api/transacciones').then(function (r) { if (!r.ok) throw new Error('transacciones'); return r.json(); }).then(function (d) { trackStep(); return d; }),
-      authFetch('/api/categorias').then(function (r) { if (!r.ok) throw new Error('categorias'); return r.json(); }).then(function (d) { trackStep(); return d; }),
-      authFetch('/api/saldos').then(function (r) { if (!r.ok) throw new Error('saldos'); return r.json(); }).then(function (d) { trackStep(); return d; })
-    ])
+    // Sincronizar perfil actualizado (nombre, foto, rol, cambio de clave obligatorio)
+    authFetch('/api/auth/me')
+      .then(function (r) {
+        if (!r.ok) throw new Error('perfil');
+        return r.json();
+      })
+      .then(function (me) {
+        trackStep();
+        setCurrentUser(me);
+        persistAuthUser();
+        updateHeaderUserUI();
+
+        if (CURRENT_USER.debeCambiarPassword) {
+          if (progress && onReady) {
+            onReady();
+            setTimeout(openForcedPasswordChangeModal, 320);
+          } else {
+            hideLoading();
+            openForcedPasswordChangeModal();
+          }
+          return null;
+        }
+
+        return Promise.all([
+          authFetch('/api/transacciones').then(function (r) { if (!r.ok) throw new Error('transacciones'); return r.json(); }).then(function (d) { trackStep(); return d; }),
+          authFetch('/api/categorias').then(function (r) { if (!r.ok) throw new Error('categorias'); return r.json(); }).then(function (d) { trackStep(); return d; }),
+          authFetch('/api/saldos').then(function (r) { if (!r.ok) throw new Error('saldos'); return r.json(); }).then(function (d) { trackStep(); return d; })
+        ]);
+      })
       .then(function (results) {
+        if (!results) return;
         var transacciones = results[0];
         var categorias    = results[1];
         var saldos        = results[2];
@@ -1891,7 +3513,7 @@
             category:    tx.categoria,
             amount:      tx.monto,
             description: tx.descripcion || '',
-            date:        tx.mes + '-15'
+            date:        resolveTransactionDate(tx)
           };
         });
 

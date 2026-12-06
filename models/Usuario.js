@@ -3,6 +3,8 @@ const bcrypt   = require('bcryptjs');
 
 const NOMBRE_REGEX = /^[a-zA-Z0-9\s.\-ñÑáéíóúÁÉÍÓÚüÜ]+$/;
 const EMAIL_REGEX  = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+const FOTO_PERFIL_REGEX = /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/;
+const FOTO_PERFIL_MAX_CHARS = 200000;
 
 const usuarioSchema = new mongoose.Schema({
   nombre: {
@@ -45,6 +47,11 @@ const usuarioSchema = new mongoose.Schema({
   debeCambiarPassword: {
     type: Boolean,
     default: false
+  },
+  fotoPerfil: {
+    type: String,
+    default: '',
+    maxlength: [FOTO_PERFIL_MAX_CHARS, 'La foto de perfil excede el tamaño permitido']
   }
 }, {
   timestamps: true,
@@ -79,3 +86,5 @@ usuarioSchema.methods.compararPassword = async function (candidata) {
 module.exports = mongoose.model('Usuario', usuarioSchema);
 module.exports.NOMBRE_REGEX = NOMBRE_REGEX;
 module.exports.EMAIL_REGEX = EMAIL_REGEX;
+module.exports.FOTO_PERFIL_REGEX = FOTO_PERFIL_REGEX;
+module.exports.FOTO_PERFIL_MAX_CHARS = FOTO_PERFIL_MAX_CHARS;
